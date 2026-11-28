@@ -22,8 +22,19 @@ const runtime = await ModelRuntime.create({
   authPath: join(agentDir, "auth.json"), modelsPath: join(agentDir, "models.json"),
   modelsStore: new FileModelsStore(join(agentDir, "models-store.json")),
 });
+const refresh = runtime.refresh.bind(runtime);
 for (const registration of loaded.runtime.pendingNativeProviderRegistrations) {
-  runtime.registerNativeProvider(registration.provider);
+  // Pi starts a cache-only refresh on registration. Wait for its publication,
+  // otherwise it can supersede the explicit network refresh without an error.
+  let restore;
+  runtime.refresh = options => (restore = refresh(options));
+  try {
+    runtime.registerNativeProvider(registration.provider);
+  } finally {
+    runtime.refresh = refresh;
+  }
+  assert(restore, "registration started cache restoration");
+  await restore;
 }
 const result = await runtime.refresh({ providers: ["morphiecore"], allowNetwork: true, force: true,
   signal: AbortSignal.timeout(10000) });
