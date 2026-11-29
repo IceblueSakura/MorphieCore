@@ -4,6 +4,7 @@ pub mod account;
 pub mod configuration;
 pub mod credential;
 pub mod execution;
+pub mod file_index;
 pub mod transport;
 
 pub(crate) use morphiecore_catalog::{provider, topology};

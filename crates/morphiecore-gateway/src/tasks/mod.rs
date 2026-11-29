@@ -2,6 +2,7 @@
 pub(crate) mod decisions;
 pub(crate) mod embeddings;
 mod exchange;
+pub(crate) mod files;
 pub(crate) mod images;
 mod lifecycle;
 pub(crate) mod speech;

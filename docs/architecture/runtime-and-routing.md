@@ -21,6 +21,7 @@ See [Architecture Overview](index.md) for system boundaries and core IR semantic
     - [Semantic stream normalization](#semantic-stream-normalization)
     - [Reverse-proxy delivery](#reverse-proxy-delivery)
   - [Video job authority](#video-job-authority)
+  - [Vision file authority](#vision-file-authority)
     - [Optional delta coalescing](#optional-delta-coalescing)
   - [Credentials and security](#credentials-and-security)
     - [Trusted account targets](#trusted-account-targets)
@@ -234,6 +235,14 @@ The [video API](../usage/api-reference.md#video-generation) is a separate async 
 The gateway keeps at most 256 in-memory job slots, including in-flight submissions reserved before dispatch. An opaque random public ID is scoped to the authenticated Agent and bound account. A record expires for lookups after one hour and is reclaimed on submission. Polls share one in-flight lease per job with a ten-second minimum interval. No permanent job store or upstream cancellation is exposed. A validated upstream ID can extend only the configured operation path, never a returned polling URL.
 
 OpenRouter content uses the same trusted upstream origin and credentials. Token Plan uses its configured submit and task-query operations, then requires a signed artifact URL from the matching `SUCCEEDED` report before publishing `completed`. An `UNKNOWN` result does not establish expiration or failure. The artifact must be HTTPS on an admitted DashScope bucket and Alibaba Beijing or accelerated OSS endpoint. Artifact transport sends no Provider or Agent credentials, does not follow redirects, and keeps the signed URL private. A generic OSS binary content type is admitted only with the same MP4 prefix and byte bounds. A late transport error fails the downstream body, not a fabricated complete file. Video exchanges skip private body capture so signed artifact URLs never enter diagnostic payloads.
+
+### Vision file authority
+
+The [vision-file profile](../usage/api-reference.md#vision-files) is independent of Generation history. Native OpenAI stores content; a private SQLite index stores the gateway ID, authenticated Agent, bounded native metadata, and a digest of the exact account, credential provenance, origin and operation paths. An ID never chooses a candidate or auth source. Scope changes, including a Platform key replacement, do not inherit earlier mappings. File references in the image IR carry identity only; an authorized read lease supplies the native ID during target preparation.
+
+The directory is single-process and private. Uploads spool only the file part to a private temporary file, validate the complete multipart envelope, then stream to the bound target. An upstream create receipt must match the submitted filename, byte count and expiry, and the index transaction must complete before the gateway publishes the ID. The upstream expiry bounds orphan objects after an ambiguous create or lost receipt. The index admits at most 4096 active records or reservations and reclaims expired rows on admission. It does not persist content.
+
+An edit holds a read lease through delivery; deletion needs an exclusive lease. The gateway records deletion intent durably before dispatch and excludes that ID from new reads or edits. A later explicit delete on an uncertain record checks the same upstream file first; a confirmed absence settles deletion without resending it. No operation retries a write automatically. File routes and reference-based image edits omit private body capture as well as ordinary payload telemetry.
 
 ### Credentials and security
 

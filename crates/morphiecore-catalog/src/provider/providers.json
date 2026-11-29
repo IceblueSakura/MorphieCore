@@ -269,6 +269,10 @@
       "kind": "bearer"
     },
     "endpoints": {
+      "files": {
+        "path": "/v1/files",
+        "suffix": "/files"
+      },
       "openai_decisions": {
         "path": "/v1/decisions",
         "suffix": "/decisions"
@@ -303,6 +307,7 @@
       }
     },
     "sources": [
+      "https://developers.openai.com/api/reference/resources/files",
       "https://developers.openai.com/api/reference/resources/decisions/methods/create",
       "https://developers.openai.com/api/reference/resources/responses/methods/create",
       "https://developers.openai.com/api/reference/resources/embeddings/methods/create",

@@ -141,6 +141,7 @@ pub enum ProviderOperation {
     GoogleDecisions,
     Videos,
     VideoTasks,
+    Files,
 }
 impl From<GenerationOperation> for ProviderOperation {
     fn from(operation: GenerationOperation) -> Self {

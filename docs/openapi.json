@@ -386,10 +386,11 @@
     "/v1/images/edits": {
       "post": {
         "operationId": "imageEdit",
-        "summary": "Edit ordered uploaded images through an explicitly activated binding",
+        "summary": "Edit direct inputs or one authorized vision file through an explicitly activated binding",
         "requestBody": {
           "required": true,
           "content": {
+            "application/json": {"schema": {"$ref": "#/components/schemas/ImageFileEditRequest"}},
             "multipart/form-data": {
               "schema": {"$ref": "#/components/schemas/ImageEditRequest"},
               "encoding": {
@@ -430,6 +431,45 @@
           "502": {"$ref": "#/components/responses/Error"},
           "503": {"$ref": "#/components/responses/Error"},
           "504": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/files": {
+      "post": {
+        "operationId": "createVisionFile",
+        "summary": "Upload a bounded PNG to an explicitly activated OpenAI Platform binding",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {"$ref": "#/components/schemas/VisionFileCreate"},
+              "encoding": {"file": {"contentType": "image/png, application/octet-stream"}}
+            }
+          }
+        },
+        "responses": {
+          "200": {"description": "Agent-owned file with durable gateway identity", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/VisionFile"}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/files/{id}": {
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/GatewayFileId"}}],
+      "get": {
+        "operationId": "getVisionFile",
+        "summary": "Retrieve metadata for an owned, unexpired file",
+        "responses": {
+          "200": {"description": "Gateway metadata; no file bytes", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/VisionFile"}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      },
+      "delete": {
+        "operationId": "deleteVisionFile",
+        "summary": "Delete a file on its pinned native target",
+        "responses": {
+          "200": {"description": "Deletion confirmed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/VisionFileDeleted"}}}},
+          "409": {"$ref": "#/components/responses/Error"},
+          "default": {"$ref": "#/components/responses/Error"}
         }
       }
     },
@@ -657,6 +697,55 @@
       "apiKeyAuth": {"type": "apiKey", "in": "header", "name": "x-api-key", "description": "The same ingress token, not an upstream key. Duplicates and simultaneous Bearer auth are rejected."}
     },
     "schemas": {
+      "GatewayFileId": {"type": "string", "pattern": "^file-mc_[0-9a-f]{32}$"},
+      "VisionFileCreate": {
+        "type": "object",
+        "required": ["file", "purpose"],
+        "additionalProperties": false,
+        "properties": {
+          "file": {"type": "string", "format": "binary", "description": "PNG, at most 8 MiB, with a safe ASCII .png filename"},
+          "purpose": {"const": "vision"},
+          "expires_after[anchor]": {"const": "created_at"},
+          "expires_after[seconds]": {"type": "integer", "minimum": 3600, "maximum": 604800, "default": 86400}
+        },
+        "dependentRequired": {
+          "expires_after[anchor]": ["expires_after[seconds]"],
+          "expires_after[seconds]": ["expires_after[anchor]"]
+        }
+      },
+      "VisionFile": {
+        "type": "object",
+        "required": ["id", "object", "purpose", "filename", "bytes", "created_at", "expires_at", "status"],
+        "properties": {
+          "id": {"$ref": "#/components/schemas/GatewayFileId"},
+          "object": {"const": "file"}, "purpose": {"const": "vision"},
+          "filename": {"type": "string", "maxLength": 128},
+          "bytes": {"type": "integer", "minimum": 1, "maximum": 8388608},
+          "created_at": {"type": "integer"}, "expires_at": {"type": "integer"},
+          "status": {"enum": ["uploaded", "processed"], "deprecated": true}
+        }
+      },
+      "VisionFileDeleted": {
+        "type": "object",
+        "required": ["id", "object", "deleted"],
+        "properties": {"id": {"$ref": "#/components/schemas/GatewayFileId"}, "object": {"const": "file"}, "deleted": {"const": true}}
+      },
+      "ImageFileEditRequest": {
+        "type": "object",
+        "required": ["model", "prompt", "images"],
+        "additionalProperties": false,
+        "properties": {
+          "model": {"const": "gpt-image-2.6-flare"},
+          "prompt": {"type": "string", "minLength": 1, "maxLength": 32000},
+          "images": {"type": "array", "minItems": 1, "maxItems": 1,
+            "items": {"type": "object", "required": ["file_id"], "additionalProperties": false,
+              "properties": {"file_id": {"$ref": "#/components/schemas/GatewayFileId"}}}},
+          "stream": {"const": false},
+          "quality": {"enum": ["auto", "low", "medium", "high", "xhigh", "max", null]},
+          "size": {"type": ["string", "null"]},
+          "output_format": {"enum": ["png", "jpeg", "webp", null]}
+        }
+      },
       "VideoId": {"type": "string", "pattern": "^vid_[0-9a-f]{32}$"},
       "VideoModel": {"enum": ["grok-imagine-video-1.5-lite", "wan3.0-video", "happyhorse-1.1-t2v"]},
       "VideoRequest": {

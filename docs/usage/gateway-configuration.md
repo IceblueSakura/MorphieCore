@@ -14,6 +14,7 @@ See [Credentials and Diagnostics](credentials-and-diagnostics.md) for `accounts.
     - [Decision models](#decision-models)
     - [Qwen image candidates](#qwen-image-candidates)
     - [Media format transcoding](#media-format-transcoding)
+  - [Vision file service](#vision-file-service)
   - [Delta coalescing](#delta-coalescing)
     - [Choosing a window](#choosing-a-window)
   - [Private failure context](#private-failure-context)
@@ -226,6 +227,12 @@ Use the ordered `candidates` array in [`models.tasks.example.json`](../../config
 #### Media format transcoding
 
 Set `delivery.ffmpeg` in `gateway.json` to the **absolute path** of a trusted FFmpeg binary (the Nix devShell provides `ffmpeg-headless`; musl release binaries do not bundle it). Requests already matching the upstream native format pass through without spawning FFmpeg; non-native conversions (e.g., Gemini/Grok PNG or WebP/JPEG outputs, non-native Aliyun/Xiaomi audio formats) invoke FFmpeg with fixed bounded arguments, pinned container demuxers, pipe I/O (or bounded temporary files for seekable MP4/M4A), audio duration caps, and Linux address-space limits—never scaling images or passing URLs/credentials. Transcode-requiring requests fail pre-dispatch with `503 Service Unavailable` when `delivery.ffmpeg` is unset.
+
+### Vision file service
+
+The [vision-file profile](api-reference.md#vision-files) is off when `files` is omitted or `null`. To enable it, add `"files": {"account": "platform", "state_dir": "vision-files"}` to `gateway.json` and activate `"gpt-image-2.6-flare": {"account": "platform"}` under `models` in `models.json`. Both must use the same enabled `openai` Platform API-key account and native API root. Neither an OAuth account nor an API-root override that changes the file/edit endpoints qualifies.
+
+Choose a dedicated private `state_dir` outside the credential store and version control. A relative path resolves next to `gateway.json`. Its parent must exist; the daemon can create the leaf. Only one live process can open an index. Keep the directory across restarts and don't reuse it across deployments. The index holds private IDs and metadata; image bytes are not retained after the exchange.
 
 ### Delta coalescing
 

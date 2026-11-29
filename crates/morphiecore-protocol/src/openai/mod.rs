@@ -21,6 +21,7 @@ pub use shape::DecodeDirection;
 pub use shape::IgnoredFields;
 pub mod context;
 pub mod embeddings;
+pub mod files;
 mod function_tools;
 pub mod images;
 pub mod obfuscation;

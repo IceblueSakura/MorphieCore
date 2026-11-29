@@ -126,8 +126,49 @@ pub fn decode_request(bytes: &[u8]) -> Result<Request, CodecError> {
     if map.keys().any(|key| !allowed.contains(&key.as_str())) {
         return Err(CodecError::invalid());
     }
+    decode_fields(map, ImageOperation::Generate)
+}
+
+pub fn decode_file_edit(bytes: &[u8]) -> Result<Request, CodecError> {
+    use crate::semantic::task::image_generation::ImageFileReference;
+    let value = crate::json::decode(bytes)?;
+    let map = value.as_object().ok_or_else(CodecError::invalid)?;
+    let allowed = [
+        "model",
+        "prompt",
+        "images",
+        "quality",
+        "size",
+        "output_format",
+        "stream",
+    ];
+    if map.keys().any(|key| !allowed.contains(&key.as_str()))
+        || map.get("stream").is_some_and(|v| v != false)
+    {
+        return Err(CodecError::invalid());
+    }
+    let images = required(map, "images")?
+        .as_array()
+        .ok_or_else(CodecError::invalid)?;
+    let [image] = images.as_slice() else {
+        return Err(CodecError::invalid());
+    };
+    let image = image
+        .as_object()
+        .filter(|m| m.len() == 1)
+        .ok_or_else(CodecError::invalid)?;
+    let id = string(required(image, "file_id")?)?;
+    let file = ImageFileReference::new(id).map_err(|_| CodecError::invalid())?;
+    decode_fields(map, ImageOperation::EditFile(file))
+}
+
+fn decode_fields(
+    map: &Map<String, Value>,
+    operation: ImageOperation,
+) -> Result<Request, CodecError> {
     let mut task = ImageGenerationRequest::new(string(required(map, "prompt")?)?)
         .map_err(|_| CodecError::invalid())?;
+    task.operation = operation;
     task.count = optional(map, "n", |v| {
         u8::try_from(number(v)?).map_err(|_| CodecError::invalid())
     })?;
@@ -190,8 +231,31 @@ pub fn validate_request(request: &Request) -> Result<(), CodecError> {
     Ok(())
 }
 pub fn encode_request(request: &Request, model: &str) -> Result<Value, CodecError> {
+    if request.task.is_edit() {
+        return Err(CodecError::invalid());
+    }
+    Ok(Value::Object(encode_fields(request, model)?))
+}
+
+pub fn encode_file_edit(
+    request: &Request,
+    model: &str,
+    upstream_file: &str,
+) -> Result<Value, CodecError> {
+    if request.task.file_edit().is_none()
+        || request.delivery.streaming()
+        || !super::files::valid_id(upstream_file)
+    {
+        return Err(CodecError::invalid());
+    }
+    let mut fields = encode_fields(request, model)?;
+    fields.insert("images".into(), json!([{"file_id":upstream_file}]));
+    Ok(Value::Object(fields))
+}
+
+fn encode_fields(request: &Request, model: &str) -> Result<Map<String, Value>, CodecError> {
     validate_request(request)?;
-    if request.task.is_edit() || !valid_model(model) {
+    if !valid_model(model) {
         return Err(CodecError::invalid());
     }
     let mut map = Map::new();
@@ -239,7 +303,7 @@ pub fn encode_request(request: &Request, model: &str) -> Result<Value, CodecErro
     if let Some(value) = &request.identity.user {
         map.insert("user".into(), json!(value));
     }
-    Ok(Value::Object(map))
+    Ok(map)
 }
 fn size_str(raw: &str) -> Result<ImageSize, CodecError> {
     let (w, h) = raw.split_once('x').ok_or_else(CodecError::invalid)?;

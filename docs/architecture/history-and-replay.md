@@ -135,7 +135,7 @@ Compacted conversation summaries are preserved as distinct `Compaction` items wi
 
 ### Stateful history
 
-Upstream and downstream stateful APIs are experimental test features, disabled until the user explicitly enables them. Model adaptation and issue repairs exclude their functional acceptance. No configuration setting or codec capability activates them.
+Upstream and downstream stateful conversation APIs are experimental test features, disabled until the user explicitly enables them. Model adaptation and issue repairs exclude their functional acceptance. No configuration setting or codec capability activates them. The explicitly enabled [vision file service](runtime-and-routing.md#vision-file-authority) does not store or reference conversation history.
 
 - **Admission:** Valid Responses `store:true` or a nonnull predecessor reference returns HTTP 400 with `stateful_api_disabled` before dispatch. Malformed known fields still fail validation. Omitted/null/false `store` and a null/omitted predecessor are stateless; explicit `store:false` is recommended. Other recognized active stateful controls retain their existing rejection.
 - **Resources:** authenticated Responses retrieval, deletion and input listing return the same disabled error; missing authentication returns 401 first.

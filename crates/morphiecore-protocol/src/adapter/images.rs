@@ -29,6 +29,10 @@ impl UpstreamAdapter {
         model: &str,
         limit: usize,
     ) -> Result<EncodedBody, CodecError> {
+        // File edits must pass the gateway's resource admission first.
+        if request.task.file_edit().is_some() {
+            return Err(CodecError::invalid());
+        }
         if self == Self::GptImage && request.task.is_edit() {
             let encoded = crate::openai::images::encode_edit_request(request, model, limit)?;
             return Ok(EncodedBody {

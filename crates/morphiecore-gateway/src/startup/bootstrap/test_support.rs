@@ -105,6 +105,19 @@ impl Fixture {
     }
 }
 impl Fixture {
+    #[cfg(test)]
+    pub(crate) fn add_test_agent(&mut self, id: &str, key: &str) {
+        let runtime = std::sync::Arc::get_mut(&mut self.boot.gateway.state).unwrap();
+        runtime.auth = crate::ingress::auth::Auth::new(std::collections::BTreeMap::from([
+            (
+                "fixture-agent".into(),
+                SecretMaterial::new("synthetic-gateway-client-token-0001").unwrap(),
+            ),
+            (id.into(), SecretMaterial::new(key).unwrap()),
+        ]))
+        .unwrap();
+    }
+
     pub fn loopback_authority(&mut self, origin: &str) {
         let runtime = std::sync::Arc::get_mut(&mut self.boot.gateway.state)
             .expect("unshared fixture runtime");

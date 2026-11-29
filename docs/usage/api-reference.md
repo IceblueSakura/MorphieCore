@@ -8,6 +8,7 @@ See [Client Requests](client-requests.md) for generation protocols and [OpenAPI]
 
 - [HTTP API](#http-api)
   - [Static image generation](#static-image-generation)
+  - [Vision files](#vision-files)
   - [Video generation](#video-generation)
   - [Speech synthesis](#speech-synthesis)
   - [Audio transcription](#audio-transcription)
@@ -43,7 +44,10 @@ Standalone endpoints require explicit model activation:
 | `POST /v1/decisions` | OpenAI Predicate, Choice, and Score with ordered answers |
 | `POST /typesafe/v1/systemone` | TypeSafe Noul, Choice, and Score with keyed answers |
 | `POST /v1/images/generations` | Static inline images or preview SSE |
-| `POST /v1/images/edits` | Static multipart edits or preview SSE |
+| `POST /v1/images/edits` | Static multipart edits or preview SSE; JSON for an enabled vision-file binding |
+| `POST /v1/files` | Upload one PNG for the explicitly enabled vision-file profile |
+| `GET /v1/files/{id}` | Retrieve owned vision file metadata |
+| `DELETE /v1/files/{id}` | Delete an owned vision file from its pinned target |
 | `POST /v1/morphiecore/videos` | Submit a text-to-video job |
 | `GET /v1/morphiecore/videos/{id}` | Query an Agent-owned job |
 | `GET /v1/morphiecore/videos/{id}/content` | Download a completed job's MP4 |
@@ -54,9 +58,29 @@ The [OpenAPI summary](../openapi.json) describes envelopes and selected constrai
 
 ### Static image generation
 
-Enable `gpt-image-2.6-flare` or `gpt-image-2.6-sunburst` in `models.json` with a named `openai` Platform API-key account, or enable `qwen-image-3.0-pro`, `gemini-nano-banana-2.1` or `grok-imagine-image-2.0`, to serve standard OpenAI `POST /v1/images/generations` (JSON) and `POST /v1/images/edits` (`multipart/form-data`, using `image` or repeated `image[]`) without custom profile headers. All models return bounded inline Base64 artifacts defaulting to PNG, and support `output_format` (`png`, `jpeg`, `webp`) plus `output_compression` (`0..=100` for `jpeg`/`webp`). When an upstream native encoding differs or recompression is requested, the gateway normalizes via the operator-configured [FFmpeg executable](gateway-configuration.md#media-format-transcoding) without altering image dimensions (matching encodings with no recompression pass through without FFmpeg; if the upstream omits `created`, the gateway records preparation time, and native accounting is omitted). Direct-input edits accept up to 16 declared `image/png`, `image/jpeg` or `image/webp` sources within an 8 MiB aggregate raw input budget. On OpenAI GPT Image targets, preview SSE streaming (`stream: true`, `n: 1`, `partial_images: 0..=3`), PNG `mask` (< 4,000,000 bytes bound to source 0), `input_fidelity`, `quality`, `background` (`transparent`/`opaque`/`auto`), `moderation` (Generate-only) and `safety_identifier` work natively. On Qwen/Gemini/Grok, `stream: true` (`n: 1`) completes statically and returns a single `completed` SSE frame (without preview images or synthesized `usage`); `mask`, `background: "transparent"`, exceeding `n` limits (1 on Gemini/Grok, 6 on Qwen) and exact `size` on Gemini/Grok reject, while advisory `quality`, `background: "opaque"`, `moderation`, `input_fidelity`, `partial_images`, `safety_identifier` and Gemini/Qwen `user` hints are omitted. Neither `file_id`/JSON edit references, SVG, nor GIF is admitted.
+Enable `gpt-image-2.6-flare` or `gpt-image-2.6-sunburst` in `models.json` with a named `openai` Platform API-key account, or enable `qwen-image-3.0-pro`, `gemini-nano-banana-2.1` or `grok-imagine-image-2.0`, to serve standard OpenAI `POST /v1/images/generations` (JSON) and `POST /v1/images/edits` (`multipart/form-data`, using `image` or repeated `image[]`) without custom profile headers. All models return bounded inline Base64 artifacts defaulting to PNG, and support `output_format` (`png`, `jpeg`, `webp`) plus `output_compression` (`0..=100` for `jpeg`/`webp`). When an upstream native encoding differs or recompression is requested, the gateway normalizes via the operator-configured [FFmpeg executable](gateway-configuration.md#media-format-transcoding) without altering image dimensions (matching encodings with no recompression pass through without FFmpeg; if the upstream omits `created`, the gateway records preparation time, and native accounting is omitted). Direct-input edits accept up to 16 declared `image/png`, `image/jpeg` or `image/webp` sources within an 8 MiB aggregate raw input budget. On OpenAI GPT Image targets, preview SSE streaming (`stream: true`, `n: 1`, `partial_images: 0..=3`), PNG `mask` (< 4,000,000 bytes bound to source 0), `input_fidelity`, `quality`, `background` (`transparent`/`opaque`/`auto`), `moderation` (Generate-only) and `safety_identifier` work natively. On Qwen/Gemini/Grok, `stream: true` (`n: 1`) completes statically and returns a single `completed` SSE frame (without preview images or synthesized `usage`); `mask`, `background: "transparent"`, exceeding `n` limits (1 on Gemini/Grok, 6 on Qwen) and exact `size` on Gemini/Grok reject, while advisory `quality`, `background: "opaque"`, `moderation`, `input_fidelity`, `partial_images`, `safety_identifier` and Gemini/Qwen `user` hints are omitted. SVG and GIF are not admitted. The separate [vision-file profile](#vision-files) adds one JSON edit path on the OpenAI Platform binding.
 
 See [Qwen model configuration](gateway-configuration.md#qwen-image-candidates) for activation and [native static images](../architecture/adaptation.md#native-static-images) for exact field rules.
+
+### Vision files
+
+Enable the [vision file service](gateway-configuration.md#vision-file-service). Use your gateway Agent key with `POST /v1/files` (`multipart/form-data`, one `file` plus `purpose=vision`). The admitted input is a PNG up to 8 MiB and the deployment intake limit, with an ASCII `.png` filename. An omitted `expires_after` sends a 24-hour expiry to OpenAI. To choose a lifetime, send `expires_after[anchor]=created_at` and `expires_after[seconds]` from `3600` through `604800`. The file is ready to reference only after the successful create receipt; keep that gateway `file-mc_…` ID.
+
+Send the same ID with the same Agent key to `POST /v1/images/edits` as `application/json`:
+
+```json
+{
+  "model": "gpt-image-2.6-flare",
+  "prompt": "Replace the orange circle with green.",
+  "images": [{"file_id": "file-mc_0123456789abcdef0123456789abcdef"}],
+  "quality": "low",
+  "output_format": "png"
+}
+```
+
+This profile supports one file, JSON delivery, and optional `quality`, `size`, and `output_format`. Direct multipart editing retains its existing contract. URL references, masks, streams, cross-Provider use, file listing, byte downloads and `/v1/uploads` are not activated by this profile.
+
+`GET /v1/files/{id}` returns local durable metadata, not an upstream availability probe; `DELETE /v1/files/{id}` confirms deletion before returning success. Unknown, non-owned, deleted, or expired IDs return `404`. Deleting a file in a known active edit returns `409 file_in_use`. If an upstream delete outcome is uncertain, the gateway hides the mapping until a subsequent explicit delete reconciles it. No write automatically retries. See [file authority](../architecture/runtime-and-routing.md#vision-file-authority).
 
 ### Video generation
 

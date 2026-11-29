@@ -33,6 +33,7 @@ base64 = "=0.23.1"
 url = "=2.5.8"
 mime = "=0.3.17"
 multer = { version = "=3.1.0", default-features = false }
+rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.154", features = ["preserve_order", "arbitrary_precision", "raw_value"] }
 sha2 = "=0.11.1"

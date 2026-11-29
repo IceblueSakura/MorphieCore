@@ -131,7 +131,10 @@ pub(crate) async fn handle_edit(State(runtime): State<Arc<Runtime>>, request: Re
         .await
         .unwrap_or_else(IntoResponse::into_response)
 }
-fn edit_upload_head(headers: &HeaderMap, limit: usize) -> Result<(String, Option<u64>), ApiError> {
+pub(super) fn edit_upload_head(
+    headers: &HeaderMap,
+    limit: usize,
+) -> Result<(String, Option<u64>), ApiError> {
     let mut types = headers.get_all("content-type").iter();
     let raw = types
         .next()
@@ -197,6 +200,9 @@ async fn ingress(runtime: Arc<Runtime>, request: Request) -> Result<Response, Ap
     dispatch(admitted, runtime, &candidates, request).await
 }
 async fn ingress_edit(runtime: Arc<Runtime>, request: Request) -> Result<Response, ApiError> {
+    if json_edit(request.headers()) {
+        return ingress_file_edit(runtime, request).await;
+    }
     let (admitted, (media, length), bytes) = Admission::upload(
         &runtime,
         request,
@@ -226,6 +232,92 @@ async fn ingress_edit(runtime: Arc<Runtime>, request: Request) -> Result<Respons
         .clone();
     dispatch(admitted, runtime, &candidates, request).await
 }
+pub(crate) fn json_edit(headers: &HeaderMap) -> bool {
+    headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<mime::Mime>().ok())
+        .is_some_and(|media| media.essence_str() == "application/json")
+}
+
+async fn ingress_file_edit(runtime: Arc<Runtime>, request: Request) -> Result<Response, ApiError> {
+    if runtime.files.is_none() {
+        return Err(ApiError::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            crate::error::ErrorKind::UnsupportedMediaType,
+        ));
+    }
+    let owner = super::files::owner(&request)?;
+    let (admitted, _, bytes) = Admission::upload(
+        &runtime,
+        request,
+        runtime.limits.request_bytes.min(64 << 10),
+        admission::headers,
+    )
+    .await?;
+    let request = images::decode_file_edit(&bytes).map_err(|_| ApiError::invalid())?;
+    let [entry] = runtime
+        .images
+        .get(&request.model)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    else {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            crate::error::ErrorKind::ModelNotFound,
+        ));
+    };
+    let file = request.task.file_edit().ok_or_else(ApiError::invalid)?;
+    let lease = super::files::authorize_edit(&runtime, owner, file.as_str(), entry).await?;
+    let value = images::encode_file_edit(
+        &request,
+        &entry.route.endpoint.upstream_model,
+        &lease.record.upstream,
+    )
+    .map_err(|_| ApiError::invalid())?;
+    let bytes = serde_json::to_vec(&value).map_err(|_| ApiError::invalid())?;
+    if bytes.len()
+        > entry
+            .route
+            .endpoint
+            .execution
+            .request_body_limit
+            .min(runtime.limits.request_bytes)
+    {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            crate::error::ErrorKind::RequestTooLarge,
+        ));
+    }
+    let prepared = crate::execution::task::PreparedTaskRequest::new(
+        &entry.provider,
+        entry
+            .route
+            .endpoint
+            .request_path(true)
+            .map_err(|_| ApiError::upstream())?,
+        crate::provider::ProviderOperation::ImagesEdit,
+        vec![
+            ("content-type".into(), "application/json".into()),
+            ("accept".into(), "application/json".into()),
+        ],
+        bytes,
+    );
+    let entry = entry.clone();
+    admitted
+        .respond(
+            runtime,
+            entry,
+            prepared,
+            Output {
+                request,
+                compatibility: false,
+                _file: Some(lease),
+            },
+        )
+        .await
+}
+
 async fn dispatch(
     admitted: Admission,
     runtime: Arc<Runtime>,
@@ -281,6 +373,7 @@ async fn dispatch(
             Output {
                 request,
                 compatibility,
+                _file: None,
             },
         )
         .await
@@ -339,6 +432,7 @@ pub(crate) async fn receive_for_test(
 struct Output {
     request: crate::protocol::image::Request,
     compatibility: bool,
+    _file: Option<morphiecore_runtime::file_index::UseLease>,
 }
 impl TaskOutput for Output {
     type Route = ImageRoute;

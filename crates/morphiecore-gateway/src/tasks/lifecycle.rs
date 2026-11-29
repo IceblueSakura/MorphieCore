@@ -15,6 +15,17 @@ pub(super) struct Admission {
 }
 
 impl Admission {
+    pub(super) fn begin(runtime: &Runtime, request: &Request) -> Result<Self, ApiError> {
+        let started = Instant::now();
+        let trace = Trace::for_request(runtime.diagnostics.as_ref(), request);
+        let permit = admission::acquire_permit(runtime)?;
+        Ok(Self {
+            started,
+            permit,
+            trace,
+        })
+    }
+
     pub(super) fn deadline(&self, limits: &Limits, timeout_ms: u64) -> Instant {
         self.started
             + limits
@@ -27,27 +38,17 @@ impl Admission {
         limit: usize,
         check_head: impl FnOnce(&HeaderMap, usize) -> Result<H, ApiError>,
     ) -> Result<(Self, H, Vec<u8>), ApiError> {
-        let started = Instant::now();
-        let mut trace = Trace::for_request(runtime.diagnostics.as_ref(), &request);
-        let permit = admission::acquire_permit(runtime)?;
+        let mut admitted = Self::begin(runtime, &request)?;
         let head = check_head(request.headers(), limit)?;
         let bytes = crate::ingress::http::read_body(
             runtime,
             request.into_body(),
             limit,
-            started + runtime.limits.exchange_timeout,
-            &mut trace,
+            admitted.started + runtime.limits.exchange_timeout,
+            &mut admitted.trace,
         )
         .await?;
-        Ok((
-            Self {
-                started,
-                permit,
-                trace,
-            },
-            head,
-            bytes,
-        ))
+        Ok((admitted, head, bytes))
     }
 
     pub(super) async fn respond<T: TaskOutput>(

@@ -2,7 +2,7 @@
 mod api_key;
 pub mod drivers;
 mod oauth;
-mod storage;
+pub(crate) mod storage;
 pub mod subscription;
 #[cfg(test)]
 mod tests;

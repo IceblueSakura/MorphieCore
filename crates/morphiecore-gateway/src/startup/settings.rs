@@ -18,6 +18,7 @@ pub(super) struct Configuration {
     pub accounts_file: PathBuf,
     pub proxy: Option<String>,
     pub diagnostics: Option<crate::DiagnosticsConfig>,
+    pub files: Option<Files>,
     #[serde(default)]
     pub routing: Routing,
     #[serde(default)]
@@ -26,6 +27,12 @@ pub(super) struct Configuration {
     pub delivery: Delivery,
     #[serde(default)]
     pub resources: Resources,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Files {
+    pub account: String,
+    pub state_dir: PathBuf,
 }
 fn listen() -> std::net::SocketAddr {
     ([127, 0, 0, 1], 8080).into()

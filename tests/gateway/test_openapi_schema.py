@@ -346,7 +346,28 @@ class ImageSchemaTests(unittest.TestCase):
         for path in ("/v1/images/generations", "/v1/images/edits"):
             self.assertIn("text/event-stream", DOCUMENT["paths"][path]["post"]["responses"]["200"]["content"])
         post = DOCUMENT["paths"]["/v1/images/edits"]["post"]
-        self.assertEqual(set(post["requestBody"]["content"]), {"multipart/form-data"})
+        self.assertEqual(set(post["requestBody"]["content"]), {"multipart/form-data", "application/json"})
+        self.assertEqual(post["requestBody"]["content"]["multipart/form-data"]["schema"],
+                         {"$ref": "#/components/schemas/ImageEditRequest"})
+
+    def test_vision_file_reference_requires_the_gateway_id_and_native_edit_profile(self):
+        check = validator("ImageFileEditRequest")
+        public = "file-mc_0123456789abcdef0123456789abcdef"
+        request = {"model": "gpt-image-2.6-flare", "prompt": "edit", "images": [{"file_id": public}]}
+        check.validate(request)
+        for changes in (
+            {"images": [{"file_id": "file-native"}]},
+            {"images": [{"image_url": "https://example.invalid"}]},
+            {"images": [{"file_id": public}] * 2},
+            {"model": "gpt-image-2.6-sunburst"},
+            {"stream": True},
+        ):
+            self.assertFalse(check.is_valid({**request, **changes}))
+        upload = validator("VisionFileCreate")
+        upload.validate({"purpose": "vision", "file": "png",
+                         "expires_after[anchor]": "created_at", "expires_after[seconds]": 3600})
+        self.assertFalse(upload.is_valid({"purpose": "vision", "file": "png", "expires_after[seconds]": 3600}))
+        self.assertFalse(upload.is_valid({"purpose": "user_data", "file": "png"}))
 
     def test_response_collection_shape_and_shared_reports(self):
         check = validator("ImageGenerationResponse")

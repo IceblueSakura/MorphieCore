@@ -207,6 +207,7 @@ impl Bootstrap {
             "delivery":configuration.delivery,"resources":configuration.resources,
             "proxy_source":if proxy.is_some() {"cli"} else if configuration.proxy.is_some() {"config"} else {"environment"},
             "diagnostics_enabled":configuration.diagnostics.is_some(),
+            "files_enabled": configuration.files.is_some(),
             "diagnostics":configuration.diagnostics.as_ref().map(|diagnostics| serde_json::json!({
                 "private_bodies":diagnostics.private_bodies,"body_bytes":diagnostics.body_bytes
             })),
@@ -223,6 +224,10 @@ impl Bootstrap {
             proxy.or(configuration.proxy.as_deref()),
             environment,
         )?;
+        if let Some(files) = configuration.files {
+            let state_dir = relative(parent, &files.state_dir)?;
+            gateway.configure_files(&accounts, &files.account, &state_dir, activate)?;
+        }
         if let Some(diagnostics) = configuration.diagnostics {
             diagnostics
                 .validate()

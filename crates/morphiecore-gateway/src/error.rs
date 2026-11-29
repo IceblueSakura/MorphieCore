@@ -13,6 +13,7 @@ pub(super) enum ErrorKind {
     DecisionBlocked,
     DecisionRefused,
     VideoNotReady,
+    FileInUse,
     StatefulApiDisabled,
     ReasoningHistoryRequired,
     Upstream,
@@ -42,6 +43,7 @@ impl ErrorKind {
             Self::DecisionBlocked => "gateway.decision_blocked",
             Self::DecisionRefused => "gateway.decision_refused",
             Self::VideoNotReady => "gateway.video_not_ready",
+            Self::FileInUse => "gateway.file_in_use",
             Self::StatefulApiDisabled => "gateway.stateful_api_disabled",
             Self::ReasoningHistoryRequired => "gateway.reasoning_history_required",
             Self::Upstream => "gateway.upstream",
@@ -71,6 +73,7 @@ impl ErrorKind {
             Self::DecisionBlocked => "decision_blocked",
             Self::DecisionRefused => "decision_refused",
             Self::VideoNotReady => "video_not_ready",
+            Self::FileInUse => "file_in_use",
             Self::StatefulApiDisabled => "stateful_api_disabled",
             Self::ReasoningHistoryRequired => "reasoning_history_required",
             Self::Upstream => "upstream_error",
@@ -243,6 +246,10 @@ impl ApiError {
     pub fn body(&self) -> serde_json::Value {
         // OpenAI's codes and wording; pi matches the message, opencode the body.
         let (kind, message) = match self.kind {
+            ErrorKind::FileInUse => (
+                "invalid_request_error",
+                "The file is currently in use.".into(),
+            ),
             ErrorKind::VideoNotReady => (
                 "invalid_request_error",
                 "Video content is only available for completed jobs.".into(),

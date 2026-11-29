@@ -5,6 +5,7 @@
   "models_file": "models.json",
   "credentials_dir": "credentials",
   "proxy": null,
+  "files": null,
   "routing": {
     "implicit_cache_affinity": true,
     "affinity_ttl_ms": 3600000,

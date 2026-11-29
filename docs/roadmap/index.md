@@ -23,7 +23,7 @@ This page owns active scope, planned execution order, pending decisions, deferre
 ## Current status
 
 - **Stateful API freeze:** Upstream and downstream stateful APIs (`store: true`, reference-based continuation, stored-resource operations) remain [experimental and disabled](../architecture/history-and-replay.md#stateful-history). Exclude their acceptance from model adaptation and issue repairs until explicitly enabled by the user.
-- **Delivered Stage 4 slices:** Independent Embeddings, Static Images Generate & Edit, Audio Speech and Transcription, selected Decision profiles, and [text-to-video](../usage/api-reference.md#video-generation) are implemented. Remaining work in those families covers only additional profiles or extensions.
+- **Delivered Stage 4 slices:** Independent Embeddings, Static Images Generate & Edit, Audio Speech and Transcription, selected Decision profiles, [text-to-video](../usage/api-reference.md#video-generation), and [vision files for image edit](../usage/api-reference.md#vision-files) are implemented.
 - **Pending Stage 4 & Stage 3 items:** Decision extensions, Files & Uploads, media extensions, conditional Stage-3 tool follow-ups, [unscheduled issues](unscheduled-issues.md#unscheduled-issues), R09 real-account failover, and opt-in Agent session files advance independently as scheduled.
 
 ## Planned order
@@ -41,7 +41,7 @@ Every pending slice follows: pin official contracts → implement one coherent s
 | Package | Scope | Exit criteria |
 |---|---|---|
 | **Decision API extensions** | Individually selected [cross-family directions](../proposals/decisions-api.md#cross-family-directions) across OpenAI, TypeSafe and Gemini upstreams | Directional request/result association, outcome checks, and real client SDK acceptance for each public mapping |
-| **Files & Uploads** | File storage/ID authorization, bounded chunked uploads, cleanup, and file-reference resolution | Isolated account/project namespaces, bounded spooling, cancellation cleanup, and target-scoped ID checks |
+| **Remaining Files & Uploads** | Owner-scoped metadata list, content retrieval, and bounded chunked uploads; additional file purposes and consumers require separate selection | Stable pagination, byte and EOF integrity, bounded upload state and part association, cancellation and expiry cleanup, and SDK loops |
 | **Video extensions** | Unselected additional providers, reference media, edits/extensions and artifact or job lifecycle extensions | Select and qualify each extension without widening current task authority |
 | **Image & Audio extensions** | Optional OpenAI `mask` on Edit, `partial_images` preview SSE on static targets, native ratio/resolution tiers; Audio Translation, progressive non-SSE binary Speech, and subtitle/diarized ASR | Explicit contract selection and conformance per extension; existing static behavior stays protected |
 

@@ -11,7 +11,7 @@ use std::{
 /// Bounds waiting for a store transaction; holders never span network I/O.
 const BRIEF_LOCK_WAIT: Duration = Duration::from_secs(1);
 
-pub(in crate::credential) struct FileLock(File);
+pub(crate) struct FileLock(File);
 impl std::fmt::Debug for FileLock {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("FileLock([private])")
@@ -22,7 +22,7 @@ impl Drop for FileLock {
         let _ = self.0.unlock();
     }
 }
-pub(in crate::credential) struct Directory {
+pub(crate) struct Directory {
     checked: CheckedDir,
     mistrust: Mistrust,
 }
@@ -81,7 +81,7 @@ impl Directory {
         }
         Ok(Some(bytes))
     }
-    fn metadata(&self, name: &str) -> Result<Option<std::fs::Metadata>, Error> {
+    pub(crate) fn metadata(&self, name: &str) -> Result<Option<std::fs::Metadata>, Error> {
         let path = self.checked.join(name).map_err(|_| Error::Storage)?;
         let metadata = match path.symlink_metadata() {
             Ok(value) => value,

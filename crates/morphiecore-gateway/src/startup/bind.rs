@@ -135,6 +135,7 @@ impl Gateway {
                 embeddings,
                 decisions,
                 videos,
+                files: None,
                 video_jobs: crate::tasks::video::Jobs::default(),
                 models,
                 system_one_models,

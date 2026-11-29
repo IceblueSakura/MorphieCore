@@ -198,9 +198,48 @@ impl HttpTransport {
     }
     pub async fn send(
         &self,
-        prepared: UpstreamRequest,
+        mut prepared: UpstreamRequest,
         timeout: Duration,
     ) -> Result<Response, TransportError> {
+        let body = std::mem::take(&mut prepared.body);
+        self.prepare(prepared, timeout)?
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| TransportError::from_reqwest(&e))
+    }
+
+    /// Stream a prevalidated file between trusted multipart framing bytes.
+    pub async fn send_file(
+        &self,
+        mut prepared: UpstreamRequest,
+        file: tokio::fs::File,
+        bytes: u64,
+        trailer: Vec<u8>,
+        timeout: Duration,
+    ) -> Result<Response, TransportError> {
+        use futures_util::{StreamExt, stream};
+        let head = bytes::Bytes::from(std::mem::take(&mut prepared.body));
+        let length = bytes
+            .checked_add(head.len() as u64)
+            .and_then(|n| n.checked_add(trailer.len() as u64))
+            .ok_or(TransportError::RequestConstruction)?;
+        let stream = stream::iter([Ok(head)])
+            .chain(tokio_util::io::ReaderStream::new(file))
+            .chain(stream::iter([Ok(trailer.into())]));
+        self.prepare(prepared, timeout)?
+            .header(reqwest::header::CONTENT_LENGTH, length)
+            .body(reqwest::Body::wrap_stream(stream))
+            .send()
+            .await
+            .map_err(|e| TransportError::from_reqwest(&e))
+    }
+
+    fn prepare(
+        &self,
+        prepared: UpstreamRequest,
+        timeout: Duration,
+    ) -> Result<reqwest::RequestBuilder, TransportError> {
         let method = reqwest::Method::from_bytes(prepared.method.as_bytes())
             .map_err(|_| TransportError::RequestConstruction)?;
         #[cfg(any(test, feature = "test-hooks"))]
@@ -229,12 +268,7 @@ impl HttpTransport {
         let mut value = HeaderValue::from_str(&prepared.auth_header.1)
             .map_err(|_| TransportError::RequestConstruction)?;
         value.set_sensitive(true);
-        request
-            .header(name, value)
-            .body(prepared.body)
-            .send()
-            .await
-            .map_err(|e| TransportError::from_reqwest(&e))
+        Ok(request.header(name, value))
     }
 
     /// A separate HTTPS exchange. The signed URL is its only authorization.

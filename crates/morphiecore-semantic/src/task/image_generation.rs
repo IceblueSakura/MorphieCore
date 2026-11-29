@@ -133,6 +133,32 @@ impl ImageEdit {
 pub enum ImageOperation {
     Generate,
     Edit(ImageEdit),
+    EditFile(ImageFileReference),
+}
+
+/// Opaque resource identity only; the gateway authorizes and resolves it.
+#[derive(Clone, Eq, PartialEq)]
+pub struct ImageFileReference(Box<str>);
+impl std::fmt::Debug for ImageFileReference {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ImageFileReference([redacted])")
+    }
+}
+impl ImageFileReference {
+    pub fn new(id: &str) -> Result<Self, ImageError> {
+        if id.is_empty()
+            || id.len() > 128
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        {
+            return Err(ImageError);
+        }
+        Ok(Self(id.into()))
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -209,17 +235,23 @@ impl ImageGenerationRequest {
         &self.prompt
     }
     pub fn is_edit(&self) -> bool {
-        matches!(self.operation, ImageOperation::Edit(_))
+        !matches!(self.operation, ImageOperation::Generate)
+    }
+    pub fn file_edit(&self) -> Option<&ImageFileReference> {
+        match &self.operation {
+            ImageOperation::EditFile(file) => Some(file),
+            _ => None,
+        }
     }
     pub fn edit(&self) -> Option<&ImageEdit> {
         match &self.operation {
-            ImageOperation::Generate => None,
+            ImageOperation::Generate | ImageOperation::EditFile(_) => None,
             ImageOperation::Edit(edit) => Some(edit),
         }
     }
     pub fn edit_mut(&mut self) -> Option<&mut ImageEdit> {
         match &mut self.operation {
-            ImageOperation::Generate => None,
+            ImageOperation::Generate | ImageOperation::EditFile(_) => None,
             ImageOperation::Edit(edit) => Some(edit),
         }
     }
@@ -253,9 +285,9 @@ impl ImageGenerationRequest {
         }
         if let ImageOperation::Edit(edit) = &self.operation {
             edit.validate()?;
-            if !self.moderation.is_absent() {
-                return Err(ImageError);
-            }
+        }
+        if self.is_edit() && !self.moderation.is_absent() {
+            return Err(ImageError);
         }
         if let Some(ImageSizeRequest::Exact(size)) = self.size.value() {
             size.validate()?;

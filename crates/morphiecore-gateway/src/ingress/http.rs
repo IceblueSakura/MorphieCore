@@ -41,6 +41,8 @@ macro_rules! public_routes {
             "/v1/morphiecore/videos" => post(crate::tasks::video::submit);
             "/v1/morphiecore/videos/{id}" => get(crate::tasks::video::status);
             "/v1/morphiecore/videos/{id}/content" => get(crate::tasks::video::content);
+            "/v1/files" => post(crate::tasks::files::create);
+            "/v1/files/{id}" => get(crate::tasks::files::get), delete(crate::tasks::files::delete);
         }
     };
 }
@@ -296,12 +298,13 @@ async fn authenticated(state: Arc<Runtime>, mut request: Request, next: Next) ->
     let emitted = crate::diagnostics::Emitted::default();
     request.extensions_mut().insert(emitted.clone());
     let operation = crate::diagnostics::operation(request.uri().path());
-    // Video responses can contain provider-signed artifact URLs even though
-    // the video codec itself never publishes them.
+    // These operations carry private resource IDs, signed URLs or file bytes.
+    let file_edit = request.uri().path() == "/v1/images/edits"
+        && crate::tasks::images::json_edit(request.headers());
     let capture = state
         .capture
         .as_ref()
-        .filter(|_| operation != "video")
+        .filter(|_| !matches!(operation, "video" | "files") && !file_edit)
         .map(|sink| sink.exchange());
     use crate::capture::Boundary;
     if let Some(capture) = &capture {

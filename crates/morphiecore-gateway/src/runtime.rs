@@ -4,7 +4,7 @@ use super::{
     ingress::{auth, capabilities, discovery, models},
     routing::{executors, prefix_cache as affinity},
     startup::credentials,
-    tasks::{decisions, embeddings, images, speech, transcription, video},
+    tasks::{decisions, embeddings, files, images, speech, transcription, video},
 };
 use crate::{
     adapter::ClientAdapter,
@@ -146,6 +146,7 @@ pub(super) struct Runtime {
     pub(super) embeddings: BTreeMap<String, Arc<embeddings::BoundEmbedding>>,
     pub(super) decisions: BTreeMap<String, Arc<decisions::BoundDecision>>,
     pub(super) videos: BTreeMap<String, Arc<video::BoundVideo>>,
+    pub(super) files: Option<Arc<files::Service>>,
     pub(super) video_jobs: video::Jobs,
     pub(super) models: models::ModelView,
     pub(super) system_one_models: bytes::Bytes,

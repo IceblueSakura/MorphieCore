@@ -40,7 +40,7 @@ Static OpenAI Generate/Edit (`png`/`jpeg`/`webp` + `output_compression` via `del
 
 ### Masked editing, spooling, and native ratio controls
 
-- **Bounded spooling / file references:** Extending beyond the 8 MiB in-memory multipart intake requires explicit content identity, external spool ownership, and cleanup guarantees outside IR (and [Files/Uploads](files-and-uploads.md) for `file_id` resolution).
+- **Larger direct uploads or further references:** Direct multipart edit retains its 8 MiB limit. Beyond the [selected vision-file consumer](../usage/api-reference.md#vision-files), larger spools or new reference carriers need explicit content identity, bounds, and cleanup outside IR.
 - **Masked Edit & native controls on static targets:** Keep `mask` bound strictly to source index zero; do not map exact pixel `size` to native aspect-ratio/resolution tiers (expose separate typed controls if selected).
 
 ### Image streaming lifecycle
@@ -52,7 +52,7 @@ Any future native preview streaming beyond GPT Image requires task-specific `Pre
 | Decision | Unselected extension choices | Blocks |
 |---|---|---|
 | Additional native static controls & reports | Separate typed aspect-ratio/resolution-tier fields and per-artifact reports on non-GPT targets | Does not block static Generate/Edit |
-| Spooling / file-ID Edit inputs | External content spooling ownership and target-scoped `file_id` resolution | Large-input / reference Edit |
+| Larger direct uploads / further file-ID Edit profiles | External content spooling ownership and target-scoped resolution beyond the existing vision-file binding | The requested extension only |
 | Non-GPT preview streaming | Task-local preview bounds (`0..=3`), slot association, and EOF-gated final usage | Non-GPT preview SSE |
 
 ## Video API and implementation
