@@ -105,7 +105,6 @@ pub(super) struct Receiver {
     stream_capture: bool,
 }
 impl Receiver {
-    #[cfg(test)]
     pub(super) fn new(
         upstream: impl Into<Response>,
         limit: usize,

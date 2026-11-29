@@ -76,13 +76,20 @@ impl Trace {
         prepared: UpstreamRequest,
         timeout: Duration,
     ) -> Result<Response, TransportError> {
+        self.observe_http(transport.send(prepared, timeout)).await
+    }
+
+    pub(crate) async fn observe_http(
+        &self,
+        request: impl std::future::Future<Output = Result<reqwest::Response, TransportError>>,
+    ) -> Result<Response, TransportError> {
         let mut exchange = Exchange(self.sink.as_ref().map_or_else(Span::none, |sink| {
             tracing::dispatcher::with_default(&sink.dispatch(), || {
                 tracing::info_span!(target: "morphiecore.transport", parent: self.current_span(),
                     "gateway.upstream.http", otel.kind = "client")
             })
         }));
-        match transport.send(prepared, timeout).await {
+        match request.await {
             Ok(inner) => {
                 exchange.0.set_attribute(
                     "http.response.status_code",

@@ -60,13 +60,19 @@ See [Qwen model configuration](gateway-configuration.md#qwen-image-candidates) f
 
 ### Video generation
 
-Activate `grok-imagine-video-1.5-lite` under `models` with a named `openrouter` API-key account, as in [`models.tasks.example.json`](../../config/models.tasks.example.json). This binding targets OpenRouter `x-ai/grok-imagine-video-1.5-lite`, not the project's Grok OAuth account. Use the gateway Agent key for all three requests. This is a MorphieCore HTTP API, not the retired OpenAI Videos SDK interface.
+Activate one or more entries under `models` with a named account for the specified Provider, as in [`models.tasks.example.json`](../../config/models.tasks.example.json). Use the gateway Agent key for all three requests. This is a MorphieCore HTTP API, not the retired OpenAI Videos SDK interface.
+
+| Public model | Provider | Duration accepted by the gateway |
+|---|---|---|
+| `grok-imagine-video-1.5-lite` | `openrouter` API key, not Grok OAuth | 1–8 seconds |
+| `wan3.0-video` | [`aliyun-tokenplan-cn`](https://help.aliyun.com/zh/model-studio/token-plan-video-generation) API key | 2–8 seconds |
+| `happyhorse-1.1-t2v` | `aliyun-tokenplan-cn` API key | 3–8 seconds |
 
 Submit JSON to `POST /v1/morphiecore/videos`:
 
 ```json
 {
-  "model": "grok-imagine-video-1.5-lite",
+  "model": "wan3.0-video",
   "prompt": "A red paper boat drifts on a blue pond.",
   "duration": 2,
   "resolution": "480p",
@@ -74,11 +80,11 @@ Submit JSON to `POST /v1/morphiecore/videos`:
 }
 ```
 
-Use a nonblank prompt of at most 4096 UTF-8 bytes and an integer duration of 1–8 seconds. Resolution is `480p` (default) or `720p`. Aspect ratio is `16:9` (default), `9:16` or `1:1`. These are native generation controls, not exact encoded dimensions or playback duration guarantees; the gateway does not reframe or transcode the output. Reference media, editing, callbacks and custom output destinations are not accepted.
+Use a nonblank prompt of at most 4096 UTF-8 bytes and an integer duration in the selected model's range. Resolution is `480p` (default) or `720p`. Aspect ratio is `16:9` (default), `9:16` or `1:1`. These are native generation controls, not exact encoded dimensions or playback duration guarantees; the gateway does not reframe or transcode the output. Longer videos, 1080p, reference media, editing, callbacks and custom output destinations are not accepted.
 
 1. A `202` reply includes `id`, `object: "morphiecore.video"`, `model` and `status`. Acceptance does not mean rendering succeeded. Submission is not idempotent and the gateway does not resend it.
 2. Poll `GET /v1/morphiecore/videos/{id}` every 10 seconds or longer. `pending` and `in_progress` are nonterminal; `completed`, `failed`, `cancelled` and `expired` are terminal. The gateway does not poll in the background or expose native error text.
-3. After `completed`, download `GET /v1/morphiecore/videos/{id}/content` to an MP4 file. The gateway serves the full stream, without Range support, up to 32 MiB and the configured response-byte limit, whichever is smaller. A truncated or errored transfer is not a complete file. Before completion or after a failed terminal, content returns `409 video_not_ready`.
+3. After `completed`, download `GET /v1/morphiecore/videos/{id}/content` to an MP4 file. The gateway serves the full stream, without Range support, up to 32 MiB and the configured response-byte limit, whichever is smaller. A truncated or errored transfer is not a complete file. Before completion or after a failed terminal, content returns `409 video_not_ready`. The Token Plan object's signed download URL is private to the gateway; an expired or rejected object request fails instead of resubmitting the job.
 
 IDs are private to the submitting Agent and current gateway process. Another Agent, local expiry (one hour), or a restart yields `404`; fetch results while available. A full job table returns `429` before submitting. Ending a request or letting its ID expire does not cancel the upstream job or prevent billing. See [video job authority](../architecture/runtime-and-routing.md#video-job-authority).
 

@@ -113,7 +113,7 @@ pub fn catalog() -> Result<Value, StartupError> {
             "transcription",
         ));
     }
-    if let Some(route) = topology.video_route(crate::topology::video::MODEL) {
+    for route in topology.video_routes() {
         models.push(task(
             route.model.as_str(),
             route.provider.as_str(),

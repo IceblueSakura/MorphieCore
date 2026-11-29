@@ -658,17 +658,28 @@
     },
     "schemas": {
       "VideoId": {"type": "string", "pattern": "^vid_[0-9a-f]{32}$"},
+      "VideoModel": {"enum": ["grok-imagine-video-1.5-lite", "wan3.0-video", "happyhorse-1.1-t2v"]},
       "VideoRequest": {
         "type": "object",
         "required": ["model", "prompt", "duration"],
         "additionalProperties": false,
         "properties": {
-          "model": {"const": "grok-imagine-video-1.5-lite"},
+          "model": {"$ref": "#/components/schemas/VideoModel"},
           "prompt": {"type": "string", "minLength": 1, "maxLength": 4096, "description": "Nonblank, at most 4096 UTF-8 bytes."},
           "duration": {"type": "integer", "minimum": 1, "maximum": 8},
           "resolution": {"enum": ["480p", "720p", null], "default": "480p"},
           "aspect_ratio": {"enum": ["16:9", "9:16", "1:1", null], "default": "16:9"}
-        }
+        },
+        "allOf": [
+          {
+            "if": {"properties": {"model": {"const": "wan3.0-video"}}, "required": ["model"]},
+            "then": {"properties": {"duration": {"minimum": 2}}}
+          },
+          {
+            "if": {"properties": {"model": {"const": "happyhorse-1.1-t2v"}}, "required": ["model"]},
+            "then": {"properties": {"duration": {"minimum": 3}}}
+          }
+        ]
       },
       "VideoJob": {
         "type": "object",
@@ -677,7 +688,7 @@
         "properties": {
           "id": {"$ref": "#/components/schemas/VideoId"},
           "object": {"const": "morphiecore.video"},
-          "model": {"const": "grok-imagine-video-1.5-lite"},
+          "model": {"$ref": "#/components/schemas/VideoModel"},
           "status": {"enum": ["pending", "in_progress", "completed", "failed", "cancelled", "expired"]}
         }
       },

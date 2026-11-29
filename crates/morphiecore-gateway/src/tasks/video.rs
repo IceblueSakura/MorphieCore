@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     ApiError, Credentials, Limits, Runtime, StartupError, VideoEntry, body,
-    diagnostics::Trace,
+    diagnostics::{Stage, Trace},
     error::ErrorKind,
     execution::task::PreparedTaskRequest,
     ingress::{admission, auth::AuthenticatedAgent},
@@ -17,7 +17,11 @@ use crate::{
         ProviderOperation,
     },
     semantic::task::video_generation::JobState,
-    topology::{CompiledTopology, ExecutionContract, video::VideoRoute},
+    topology::{
+        CompiledTopology, ExecutionContract,
+        video::{Profile, VideoRoute},
+    },
+    transport::http::OssVideoUrl,
 };
 use axum::{
     extract::{Path, Request, State},
@@ -48,9 +52,13 @@ impl TaskRoute for VideoRoute {
     }
     fn retarget(&mut self, provider: &ProviderDefinition) -> Result<(), StartupError> {
         if provider.id != self.provider
-            || provider
-                .entry(OPERATION)
-                .is_none_or(|e| e.auth.kind() != CredentialKind::ApiKey)
+            || [OPERATION, self.profile.poll_operation()]
+                .into_iter()
+                .any(|operation| {
+                    provider
+                        .entry(operation)
+                        .is_none_or(|e| e.auth.kind() != CredentialKind::ApiKey)
+                })
         {
             return Err(StartupError::Binding);
         }
@@ -99,6 +107,7 @@ struct Job {
 }
 struct View {
     state: JobState,
+    artifact: Option<OssVideoUrl>,
     next_poll: Instant,
     polling: bool,
 }
@@ -119,10 +128,11 @@ impl Job {
         view.polling = true;
         Err(Poll(self.clone()))
     }
-    fn update(&self, state: JobState) -> JobState {
+    fn update(&self, state: JobState, artifact: Option<OssVideoUrl>) -> JobState {
         let mut view = self.view.lock().expect("video view");
         if !(view.state == JobState::InProgress && state == JobState::Pending) {
             view.state = state;
+            view.artifact = artifact;
         }
         view.state
     }
@@ -206,11 +216,21 @@ async fn submit_job(runtime: Arc<Runtime>, request: Request) -> Result<Response,
             StatusCode::NOT_FOUND,
             ErrorKind::ModelNotFound,
         ))?;
-    let body = serde_json::to_vec(&wire::openrouter_request(
-        request.task,
-        entry.route.upstream_model,
-    ))
-    .map_err(|_| ApiError::invalid())?;
+    if request.task.seconds < entry.route.minimum_seconds {
+        return Err(ApiError::invalid());
+    }
+    let mut headers = vec![
+        ("accept".into(), "application/json".into()),
+        ("content-type".into(), "application/json".into()),
+    ];
+    let native = match entry.route.profile {
+        Profile::OpenRouter => wire::openrouter_request(request.task, entry.route.upstream_model),
+        Profile::TokenPlan => {
+            headers.push(("x-dashscope-async".into(), "enable".into()));
+            wire::token_plan_request(request.task, entry.route.upstream_model)
+        }
+    };
+    let body = serde_json::to_vec(&native).map_err(|_| ApiError::invalid())?;
     if body.len() > limit {
         return Err(ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -223,16 +243,7 @@ async fn submit_job(runtime: Arc<Runtime>, request: Request) -> Result<Response,
         .ok_or_else(ApiError::upstream)?
         .path
         .clone();
-    let prepared = PreparedTaskRequest::new(
-        &entry.provider,
-        path,
-        OPERATION,
-        vec![
-            ("accept".into(), "application/json".into()),
-            ("content-type".into(), "application/json".into()),
-        ],
-        body,
-    );
+    let prepared = PreparedTaskRequest::new(&entry.provider, path, OPERATION, headers, body);
     let mut seed = [0; 16];
     getrandom::fill(&mut seed).map_err(|_| entropy_error())?;
     let output = Output::Submit {
@@ -278,12 +289,32 @@ async fn read_job(
     }
     let job = runtime.video_jobs.find(id, &agent(&request)?)?;
     let (admitted, _, _) = Admission::upload(&runtime, request, 0, |_, _| Ok(())).await?;
+    let entry = job.entry.clone();
     let output = if content {
-        if job.view.lock().expect("video view").state != JobState::Completed {
-            return Err(ApiError::new(
-                StatusCode::CONFLICT,
-                ErrorKind::VideoNotReady,
-            ));
+        let artifact = {
+            let view = job.view.lock().expect("video view");
+            if view.state != JobState::Completed {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    ErrorKind::VideoNotReady,
+                ));
+            }
+            view.artifact.clone()
+        };
+        if entry.route.profile == Profile::TokenPlan {
+            let url = artifact.ok_or_else(ApiError::upstream)?;
+            return admitted
+                .respond_with(
+                    &runtime,
+                    entry.route.execution.timeout_ms,
+                    body::ResponseType::Mp4,
+                    OssDownload {
+                        runtime: runtime.clone(),
+                        entry,
+                        url,
+                    },
+                )
+                .await;
         }
         Output::Content
     } else {
@@ -299,10 +330,10 @@ async fn read_job(
             Err(poll) => Output::Poll(poll),
         }
     };
-    let entry = job.entry.clone();
+    let operation = entry.route.profile.poll_operation();
     let base = entry
         .provider
-        .entry(OPERATION)
+        .entry(operation)
         .ok_or_else(ApiError::upstream)?
         .path;
     let suffix = if content { "/content" } else { "" };
@@ -316,7 +347,7 @@ async fn read_job(
     let prepared = PreparedTaskRequest::get(
         &entry.provider,
         path,
-        OPERATION,
+        operation,
         vec![("accept".into(), accept.into())],
     );
     admitted.respond(runtime, entry, prepared, output).await
@@ -356,8 +387,8 @@ impl TaskOutput for Output {
             Self::Content => body::ResponseType::Mp4,
         }
     }
-    fn expected_status(&self) -> u16 {
-        if matches!(self, Self::Submit { .. }) {
+    fn expected_status(&self, entry: &BoundVideo) -> u16 {
+        if matches!(self, Self::Submit { .. }) && entry.route.profile == Profile::OpenRouter {
             202
         } else {
             200
@@ -379,7 +410,7 @@ impl TaskOutput for Output {
         trace: &mut Trace,
     ) -> Result<(), ApiError> {
         if matches!(self, Self::Content) {
-            return publish_mp4(receiver, lane, trace).await;
+            return publish_mp4(receiver, false, lane, trace).await;
         }
         receiver.require_media("application/json")?;
         let bytes = receiver.collect(trace).await?;
@@ -391,8 +422,7 @@ impl TaskOutput for Output {
                 jobs,
                 entry: target,
             } => {
-                let observed =
-                    wire::decode_openrouter_job(&bytes, None).map_err(|_| ApiError::malformed())?;
+                let (observed, artifact) = observe(entry.route.profile, &bytes, None)?;
                 let body = job_json(&id, entry, observed.state, limits.response_bytes)?;
                 let now = Instant::now();
                 jobs.insert(Job {
@@ -403,6 +433,7 @@ impl TaskOutput for Output {
                     expires: now + JOB_TTL,
                     view: Mutex::new(View {
                         state: observed.state,
+                        artifact,
                         next_poll: now + POLL_INTERVAL,
                         polling: false,
                     }),
@@ -412,12 +443,12 @@ impl TaskOutput for Output {
             }
             Self::Poll(poll) => {
                 let job = &poll.0;
-                let observed = wire::decode_openrouter_job(&bytes, Some(&job.upstream_id))
-                    .map_err(|_| ApiError::malformed())?;
+                let (observed, artifact) =
+                    observe(entry.route.profile, &bytes, Some(&job.upstream_id))?;
                 job_json(
                     &job.id,
                     entry,
-                    job.update(observed.state),
+                    job.update(observed.state, artifact),
                     limits.response_bytes,
                 )?
             }
@@ -427,12 +458,76 @@ impl TaskOutput for Output {
     }
 }
 
+fn observe(
+    profile: Profile,
+    bytes: &[u8],
+    id: Option<&str>,
+) -> Result<(wire::UpstreamJob, Option<OssVideoUrl>), ApiError> {
+    let mut observed = match profile {
+        Profile::OpenRouter => wire::decode_openrouter_job(bytes, id),
+        Profile::TokenPlan => wire::decode_token_plan_job(bytes, id),
+    }
+    .map_err(|_| ApiError::malformed())?;
+    let artifact = observed
+        .artifact_url
+        .take()
+        .map(|url| OssVideoUrl::parse(&url).ok_or_else(ApiError::malformed))
+        .transpose()?;
+    Ok((observed, artifact))
+}
+
+struct OssDownload {
+    runtime: Arc<Runtime>,
+    entry: Arc<BoundVideo>,
+    url: OssVideoUrl,
+}
+
+impl body::Produce for OssDownload {
+    async fn produce(
+        self,
+        limits: &Limits,
+        deadline: Instant,
+        lane: &body::Lane<'_>,
+        trace: &mut Trace,
+    ) -> Result<(), ApiError> {
+        let (model, upstream, execution) = self.entry.route.delivery();
+        trace.begin_candidate(1);
+        trace.models(model, upstream);
+        trace.executor(self.entry.provider.id.as_str());
+        trace.named_account(self.entry.account.as_deref());
+        trace.stage(Stage::Connect);
+        trace.sent();
+        let result = async {
+            let response =
+                trace
+                    .observe_http(self.runtime.transport.get_oss_video(
+                        self.url,
+                        deadline.saturating_duration_since(Instant::now()),
+                    ))
+                    .await
+                    .map_err(ApiError::transport_fact)?;
+            let receiver = exchange::Receiver::new(
+                response,
+                limits.response_bytes.min(execution.response_body_limit),
+                trace,
+            )?;
+            publish_mp4(receiver, true, lane, trace).await
+        }
+        .await;
+        trace.end_candidate(result.as_ref().err().map(ApiError::diagnostic_code), false);
+        result.map_err(|error| error.bound_task_retry_hint(limits.retry_hint_horizon))
+    }
+}
+
 async fn publish_mp4(
     mut receiver: exchange::Receiver,
+    oss: bool,
     lane: &body::Lane<'_>,
     trace: &mut Trace,
 ) -> Result<(), ApiError> {
-    receiver.require_media("video/mp4")?;
+    if !(oss && receiver.require_media("application/octet-stream").is_ok()) {
+        receiver.require_media("video/mp4")?;
+    }
     // Verify the ISO BMFF file-type marker before publishing any bytes. Retain
     // only a small split prefix and one upstream frame; EOF settles the last one.
     let mut prefix = BytesMut::with_capacity(8);

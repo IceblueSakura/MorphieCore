@@ -37,21 +37,29 @@ async fn json_response(response: Response, status: StatusCode) -> Value {
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     serde_json::from_slice(&bytes).unwrap()
 }
-fn bound_gateway(address: std::net::SocketAddr) -> Gateway {
+fn bound_gateway(address: std::net::SocketAddr, models: &[&str]) -> Gateway {
     let topology = catalog::default_topology().unwrap();
-    let credential = topology.video_route(MODEL).unwrap().credential.clone();
+    let credentials: BTreeMap<_, _> = models
+        .iter()
+        .map(|model| {
+            (
+                topology.video_route(model).unwrap().credential.clone(),
+                Arc::new(SecretMaterial::new(PROVIDER_KEY).unwrap()),
+            )
+        })
+        .collect();
     let mut gateway = Gateway::new(
         topology,
         TaskEntries {
-            videos: vec![VideoEntry {
-                model: MODEL.into(),
-            }],
+            videos: models
+                .iter()
+                .map(|&model| VideoEntry {
+                    model: model.into(),
+                })
+                .collect(),
             ..TaskEntries::default()
         },
-        BTreeMap::from([(
-            credential,
-            Arc::new(SecretMaterial::new(PROVIDER_KEY).unwrap()),
-        )]),
+        credentials,
         BTreeMap::from([
             ("owner".into(), SecretMaterial::new(OWNER_KEY).unwrap()),
             ("other".into(), SecretMaterial::new(OTHER_KEY).unwrap()),
@@ -68,10 +76,18 @@ fn bound_gateway(address: std::net::SocketAddr) -> Gateway {
     gateway
 }
 
+fn allow_poll(gateway: &Gateway, id: &str) {
+    gateway.state.video_jobs.items.lock().unwrap()[id]
+        .view
+        .lock()
+        .unwrap()
+        .next_poll = Instant::now();
+}
+
 #[tokio::test]
 async fn video_jobs_are_agent_scoped_and_take_content_only_from_the_bound_origin() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let gateway = bound_gateway(listener.local_addr().unwrap());
+    let gateway = bound_gateway(listener.local_addr().unwrap(), &[MODEL]);
     let calls = Arc::new(AtomicUsize::new(0));
     let downloads = Arc::new(AtomicUsize::new(0));
     let interrupt = Arc::new(tokio::sync::Notify::new());
@@ -194,19 +210,12 @@ async fn video_jobs_are_agent_scoped_and_take_content_only_from_the_bound_origin
     .await;
     assert_eq!(status["status"], "pending");
     assert_eq!(calls.load(Relaxed), 1);
-    let next_poll = || {
-        gateway.state.video_jobs.items.lock().unwrap()[id]
-            .view
-            .lock()
-            .unwrap()
-            .next_poll = Instant::now();
-    };
-    next_poll();
+    allow_poll(&gateway, id);
     let response = send(Method::GET, &path, OWNER_KEY, Value::Null)
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
-    next_poll();
+    allow_poll(&gateway, id);
     let status = json_response(
         send(Method::GET, &path, OWNER_KEY, Value::Null)
             .await
@@ -231,6 +240,122 @@ async fn video_jobs_are_agent_scoped_and_take_content_only_from_the_bound_origin
     interrupt.notify_one();
     assert!(to_bytes(response.into_body(), 100).await.is_err());
     assert_eq!(calls.load(Relaxed), 5);
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+}
+
+#[tokio::test]
+async fn token_plan_video_separates_job_auth_from_signed_oss_downloads() {
+    const WAN: &str = "wan3.0-video";
+    const HORSE: &str = "happyhorse-1.1-t2v";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = bound_gateway(listener.local_addr().unwrap(), &[WAN, HORSE]);
+    let polls = Arc::new(AtomicUsize::new(0));
+    let downloads = Arc::new(AtomicUsize::new(0));
+    let provider = Router::new()
+        .route("/api/v1/services/aigc/video-generation/video-synthesis", post(
+            |headers: HeaderMap, Json(wire): Json<Value>| async move {
+                assert_eq!(headers["authorization"], format!("Bearer {PROVIDER_KEY}"));
+                assert_eq!(headers["x-dashscope-async"], "enable");
+                let (model, seconds, task_id) = match wire["model"].as_str() {
+                    Some(WAN) => (WAN, 2, "wan-task"),
+                    Some(HORSE) => (HORSE, 3, "horse-task"),
+                    _ => panic!("unexpected model"),
+                };
+                assert_eq!(wire, json!({"model":model,"input":{"prompt":"paper boat"},
+                    "parameters":{"duration":seconds,"resolution":"720P","ratio":"9:16"}}));
+                Json(json!({"output":{"task_id":task_id,"task_status":"PENDING"}}))
+            }
+        ))
+        .route("/api/v1/tasks/{id}", get({
+            let polls = polls.clone();
+            move |headers: HeaderMap, Path(id): Path<String>| async move {
+                assert_eq!(headers["authorization"], format!("Bearer {PROVIDER_KEY}"));
+                assert!(!headers.contains_key("x-dashscope-async"));
+                let url = if polls.fetch_add(1, Relaxed) == 0 {
+                    "https://dashscope-a717.oss-accelerate.aliyuncs.com.attacker.invalid/out.mp4?Signature=unsafe"
+                } else {
+                    "https://dashscope-a717.oss-accelerate.aliyuncs.com/out.mp4?Signature=fixture%2Bsig"
+                };
+                Json(json!({"output":{"task_id":id,"task_status":"SUCCEEDED","video_url":url}}))
+            }
+        }))
+        .route("/out.mp4", get({
+            let downloads = downloads.clone();
+            move |headers: HeaderMap, uri: axum::http::Uri| async move {
+                assert!(!headers.contains_key("authorization"));
+                assert!(!headers.contains_key("x-api-key"));
+                assert!(!headers.contains_key("referer"));
+                assert_eq!(uri.query(), Some("Signature=fixture%2Bsig"));
+                downloads.fetch_add(1, Relaxed);
+                ([("content-type", "application/octet-stream")], MP4)
+            }
+        }));
+    let server = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+    let router = gateway.router();
+    let send = |method, path: &str, key: &str, body| {
+        router.clone().oneshot(request(method, path, key, body))
+    };
+    let row = |model, duration| {
+        json!({"model":model,"prompt":"paper boat","duration":duration,
+        "resolution":"720p","aspect_ratio":"9:16"})
+    };
+    let response = send(Method::POST, URL, OWNER_KEY, row(HORSE, 2))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    for (model, duration) in [(WAN, 2), (HORSE, 3)] {
+        let submitted = json_response(
+            send(Method::POST, URL, OWNER_KEY, row(model, duration))
+                .await
+                .unwrap(),
+            StatusCode::ACCEPTED,
+        )
+        .await;
+        let id = submitted["id"].as_str().unwrap();
+        assert_eq!(
+            submitted,
+            json!({"id":id,"object":"morphiecore.video","model":model,"status":"pending"})
+        );
+        let path = format!("{URL}/{id}");
+        let content = format!("{path}/content");
+        if model == WAN {
+            allow_poll(&gateway, id);
+            let response = send(Method::GET, &path, OWNER_KEY, Value::Null)
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+            let response = send(Method::GET, &content, OWNER_KEY, Value::Null)
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+            assert_eq!(downloads.load(Relaxed), 0);
+        }
+        allow_poll(&gateway, id);
+        let completed = json_response(
+            send(Method::GET, &path, OWNER_KEY, Value::Null)
+                .await
+                .unwrap(),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(
+            completed,
+            json!({"id":id,"object":"morphiecore.video","model":model,"status":"completed"})
+        );
+        let foreign = send(Method::GET, &content, OTHER_KEY, Value::Null)
+            .await
+            .unwrap();
+        assert_eq!(foreign.status(), StatusCode::NOT_FOUND);
+        let response = send(Method::GET, &content, OWNER_KEY, Value::Null)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], "video/mp4");
+        assert_eq!(to_bytes(response.into_body(), 100).await.unwrap(), MP4);
+    }
+    assert_eq!(polls.load(Relaxed), 3);
+    assert_eq!(downloads.load(Relaxed), 2);
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
 }

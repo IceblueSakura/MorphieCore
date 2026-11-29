@@ -215,9 +215,6 @@ fn compile_catalog() -> Result<CompiledTopology, TopologyError> {
                     )
                 }))
                 .chain(data::transcription_metadata())
-                .chain(std::iter::once((
-                    ModelId::new(video::MODEL).expect("static video model"),
-                    ModelMetadata::new(1_790_812_800, "xAI")?,
-                ))),
+                .chain(video::metadata()),
         )
 }

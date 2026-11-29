@@ -1,8 +1,10 @@
 //! Semantically blind trusted HTTP transport. No inbound header propagation,
 //! redirects or implicit retries. Explicit proxies override system/environment defaults.
+mod oss_video;
 #[cfg(test)]
 #[path = "http_tests.rs"]
 mod tests;
+pub use oss_video::OssVideoUrl;
 use reqwest::{
     Client, Response,
     header::{HeaderName, HeaderValue},
@@ -230,6 +232,37 @@ impl HttpTransport {
         request
             .header(name, value)
             .body(prepared.body)
+            .send()
+            .await
+            .map_err(|e| TransportError::from_reqwest(&e))
+    }
+
+    /// A separate HTTPS exchange. The signed URL is its only authorization.
+    pub async fn get_oss_video(
+        &self,
+        url: OssVideoUrl,
+        timeout: Duration,
+    ) -> Result<Response, TransportError> {
+        let url = url.into_url();
+        #[cfg(any(test, feature = "test-hooks"))]
+        let url = if let Some(origin) = &self.loopback_authority {
+            // Retain path/query only for the test authority. The admitted URL
+            // is still validated, and production never rewrites its host.
+            let mut target = url::Url::parse(origin.as_str())
+                .map_err(|_| TransportError::RequestConstruction)?;
+            target.set_path(url.path());
+            target.set_query(url.query());
+            target
+        } else {
+            url
+        };
+        self.client
+            .get(url)
+            .header(
+                reqwest::header::ACCEPT,
+                "video/mp4, application/octet-stream",
+            )
+            .timeout(timeout)
             .send()
             .await
             .map_err(|e| TransportError::from_reqwest(&e))

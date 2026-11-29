@@ -87,7 +87,7 @@ Stable configured names identify accounts; credential provenance owns security i
 |---|---|
 | `base_url` | Trusted origin only; no API prefix, query, fragment, or credentials |
 | `auth` | `{ "kind": "bearer" }`, `x_api_key`, `x_goog_api_key`, or `{ "kind": "oauth", "profile": "openai" \| "grok" }` |
-| `endpoints` | Closed operation map declared by [`ProviderOperation`](../../crates/morphiecore-catalog/src/provider/definition.rs); includes the OpenRouter `videos` operation |
+| `endpoints` | Closed operation map declared by [`ProviderOperation`](../../crates/morphiecore-catalog/src/provider/definition.rs); includes video submission and the separate Token Plan task-query operation |
 | `path` | Concrete path relative to `base_url`; omitted operations are undeclared |
 | `suffix` | Operation-relative path appended to an account's complete API-root override; never infer version-prefix changes |
 | `auth` (endpoint) | Optional header override; cannot alter credential kind or OAuth profile |

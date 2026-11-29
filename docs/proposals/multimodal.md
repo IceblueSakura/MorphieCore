@@ -57,6 +57,6 @@ Any future native preview streaming beyond GPT Image requires task-specific `Pre
 
 ## Video API and implementation
 
-The initial [standalone text-to-video profile](../usage/api-reference.md#video-generation) is delivered through OpenRouter. Further providers, reference inputs, video editing and extension, durable jobs, callbacks and new artifact carriers are unselected. Direct [xAI video](https://docs.x.ai/developers/rest-api-reference/inference/videos.md) documents API-key authentication, not access with the existing Grok OAuth binding. [OpenAI Videos](https://developers.openai.com/api/docs/guides/video-generation) is shut down; do not use it as the public compatibility baseline.
+The [standalone text-to-video profiles](../usage/api-reference.md#video-generation) are delivered through OpenRouter and Alibaba Token Plan. Further providers, reference inputs, video editing and extension, durable jobs, callbacks and new artifact carriers are unselected. Direct [xAI video](https://docs.x.ai/developers/rest-api-reference/inference/videos.md) documents API-key authentication, not access with the existing Grok OAuth binding. [OpenAI Videos](https://developers.openai.com/api/docs/guides/video-generation) is shut down; do not use it as the public compatibility baseline.
 
 Keep conversational video content separate from standalone jobs. Qualify each new provider's submission identity, status authority, cancellation and artifact access before admitting it. A native callback or artifact URL does not authorize the gateway to contact arbitrary destinations.

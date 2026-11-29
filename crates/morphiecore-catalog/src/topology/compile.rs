@@ -74,7 +74,7 @@ pub struct CompiledTopology {
     pub(super) transcription_models: BTreeMap<String, Vec<EndpointId>>,
     pub(super) embedding_routes: BTreeMap<String, super::embeddings::EmbeddingRoute>,
     pub(super) decision_routes: BTreeMap<String, super::decisions::DecisionRoute>,
-    pub(super) video_route: Option<super::video::VideoRoute>,
+    pub(super) video_routes: BTreeMap<String, super::video::VideoRoute>,
     pub(super) model_metadata: BTreeMap<String, super::ModelMetadata>,
 }
 
@@ -126,7 +126,7 @@ impl CompiledTopology {
         compiled.transcription_models = self.transcription_models;
         compiled.embedding_routes = self.embedding_routes;
         compiled.decision_routes = self.decision_routes;
-        compiled.video_route = self.video_route;
+        compiled.video_routes = self.video_routes;
         compiled.model_metadata = self.model_metadata;
         Ok(compiled)
     }
@@ -307,7 +307,7 @@ fn compile_deployments(
         transcription_models: BTreeMap::new(),
         embedding_routes: BTreeMap::new(),
         decision_routes: BTreeMap::new(),
-        video_route: None,
+        video_routes: BTreeMap::new(),
         model_metadata: BTreeMap::new(),
     })
 }

@@ -1,4 +1,4 @@
-//! MorphieCore JSON video jobs and the selected OpenRouter text-to-video carrier.
+//! MorphieCore JSON video jobs and selected upstream text-to-video carriers.
 use crate::semantic::task::video_generation::{AspectRatio, JobState, Resolution, TextToVideo};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -62,18 +62,51 @@ pub fn openrouter_request(task: TextToVideo, model: &str) -> Value {
             Resolution::P480 => "480p",
             Resolution::P720 => "720p",
         },
-        "aspect_ratio": match task.aspect_ratio {
-            AspectRatio::Landscape => "16:9",
-            AspectRatio::Portrait => "9:16",
-            AspectRatio::Square => "1:1",
+        "aspect_ratio": ratio(task.aspect_ratio),
+    })
+}
+
+pub fn token_plan_request(task: TextToVideo, model: &str) -> Value {
+    json!({
+        "model": model,
+        "input": {"prompt": task.prompt},
+        "parameters": {
+            "duration": task.seconds,
+            "resolution": match task.resolution {
+                Resolution::P480 => "480P",
+                Resolution::P720 => "720P",
+            },
+            "ratio": ratio(task.aspect_ratio),
         },
     })
+}
+
+fn ratio(ratio: AspectRatio) -> &'static str {
+    match ratio {
+        AspectRatio::Landscape => "16:9",
+        AspectRatio::Portrait => "9:16",
+        AspectRatio::Square => "1:1",
+    }
 }
 
 /// An upstream ID is a single safe path segment, not a URL or a public identity.
 pub struct UpstreamJob {
     pub id: String,
     pub state: JobState,
+    /// Inert observation; only the trusted artifact transport can admit it.
+    pub artifact_url: Option<String>,
+}
+
+fn job_id(value: &Value, expected_id: Option<&str>) -> Result<String, Invalid> {
+    value
+        .as_str()
+        .filter(|id| {
+            (1..=128).contains(&id.len())
+                && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                && expected_id.is_none_or(|expected| expected == *id)
+        })
+        .map(str::to_owned)
+        .ok_or(Invalid)
 }
 
 pub fn decode_openrouter_job(
@@ -81,14 +114,7 @@ pub fn decode_openrouter_job(
     expected_id: Option<&str>,
 ) -> Result<UpstreamJob, Invalid> {
     let value = crate::json::decode(bytes).map_err(|_| Invalid)?;
-    let id = value["id"]
-        .as_str()
-        .filter(|id| {
-            (1..=128).contains(&id.len())
-                && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
-                && expected_id.is_none_or(|expected| expected == *id)
-        })
-        .ok_or(Invalid)?;
+    let id = job_id(&value["id"], expected_id)?;
     let state = match value["status"].as_str() {
         Some("pending") => JobState::Pending,
         Some("in_progress") => JobState::InProgress,
@@ -108,8 +134,47 @@ pub fn decode_openrouter_job(
     }
     // URLs and native errors do not authorize destinations or reach clients.
     Ok(UpstreamJob {
-        id: id.into(),
+        id,
         state,
+        artifact_url: None,
+    })
+}
+
+pub fn decode_token_plan_job(
+    bytes: &[u8],
+    expected_id: Option<&str>,
+) -> Result<UpstreamJob, Invalid> {
+    let result = crate::json::decode(bytes).map_err(|_| Invalid)?;
+    let output = &result["output"];
+    let id = job_id(&output["task_id"], expected_id)?;
+    let state = match output["task_status"].as_str() {
+        Some("PENDING") => JobState::Pending,
+        Some("RUNNING") => JobState::InProgress,
+        Some("SUCCEEDED") => JobState::Completed,
+        Some("FAILED") => JobState::Failed,
+        Some("CANCELED") => JobState::Cancelled,
+        // UNKNOWN does not identify which terminal, if any, occurred.
+        _ => return Err(Invalid),
+    };
+    if !matches!(state, JobState::Failed | JobState::Cancelled)
+        && [&result["code"], &output["code"]]
+            .into_iter()
+            .any(|code| !code.is_null())
+    {
+        return Err(Invalid);
+    }
+    let artifact_url = match (state, &output["video_url"]) {
+        (JobState::Completed, Value::String(url)) if (1..=4096).contains(&url.len()) => {
+            Some(url.clone())
+        }
+        (JobState::Completed, _) => return Err(Invalid),
+        (_, Value::Null) => None,
+        _ => return Err(Invalid),
+    };
+    Ok(UpstreamJob {
+        id,
+        state,
+        artifact_url,
     })
 }
 
@@ -127,4 +192,24 @@ pub fn job_response(id: &str, model: &str, state: JobState) -> Value {
             JobState::Expired => "expired",
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_plan_terminal_outcomes_require_matching_jobs_and_do_not_infer_expiry() {
+        let observed = decode_token_plan_job(br#"{"output":{"task_id":"job-1","task_status":"FAILED","code":"DataInspectionFailed"}}"#, Some("job-1")).unwrap();
+        assert_eq!(observed.state, JobState::Failed);
+        assert!(observed.artifact_url.is_none());
+        for invalid in [
+            r#"{"output":{"task_id":"job-2","task_status":"FAILED"}}"#,
+            r#"{"output":{"task_id":"job-1","task_status":"UNKNOWN"}}"#,
+            r#"{"output":{"task_id":"job-1","task_status":"SUCCEEDED"}}"#,
+            r#"{"code":"InvalidParameter","output":{"task_id":"job-1","task_status":"RUNNING"}}"#,
+        ] {
+            assert!(decode_token_plan_job(invalid.as_bytes(), Some("job-1")).is_err());
+        }
+    }
 }

@@ -58,24 +58,36 @@ impl Admission {
         output: T,
     ) -> Result<Response, ApiError> {
         let (_, _, execution) = entry.route.delivery();
-        let deadline = self.deadline(&runtime.limits, execution.timeout_ms);
-        if Instant::now() >= deadline {
-            return Err(ApiError::timeout());
-        }
-        let limits = runtime.limits.clone();
-        let shutdown = runtime.shutdown.clone();
+        let timeout_ms = execution.timeout_ms;
         let response_type = output.response_type();
-        body::respond_producer(
+        self.respond_with(
+            &runtime,
+            timeout_ms,
+            response_type,
             Exchange {
-                runtime,
+                runtime: runtime.clone(),
                 entry,
                 prepared,
                 output,
             },
+        )
+        .await
+    }
+
+    pub(super) async fn respond_with(
+        self,
+        runtime: &Runtime,
+        timeout_ms: u64,
+        response_type: body::ResponseType,
+        producer: impl body::Produce,
+    ) -> Result<Response, ApiError> {
+        let deadline = self.deadline(&runtime.limits, timeout_ms);
+        body::respond_producer(
+            producer,
             response_type,
-            limits,
+            runtime.limits.clone(),
             deadline,
-            shutdown,
+            runtime.shutdown.clone(),
             self.permit,
             self.trace,
         )
@@ -87,7 +99,7 @@ pub(super) trait TaskOutput: Send + 'static {
     type Route: TaskRoute + Send + Sync + 'static;
 
     fn response_type(&self) -> body::ResponseType;
-    fn expected_status(&self) -> u16 {
+    fn expected_status(&self, _entry: &BoundTask<Self::Route>) -> u16 {
         200
     }
     fn receive_limit(
@@ -143,7 +155,7 @@ impl<T: TaskOutput> body::Produce for Exchange<T> {
                 deadline,
                 limit,
                 trace,
-                output.expected_status(),
+                output.expected_status(&entry),
             )
             .await?;
             output.publish(receiver, &entry, limits, lane, trace).await

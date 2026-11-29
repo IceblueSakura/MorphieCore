@@ -201,6 +201,14 @@
       "kind": "bearer"
     },
     "endpoints": {
+      "videos": {
+        "path": "/api/v1/services/aigc/video-generation/video-synthesis",
+        "suffix": "/services/aigc/video-generation/video-synthesis"
+      },
+      "video_tasks": {
+        "path": "/api/v1/tasks",
+        "suffix": "/tasks"
+      },
       "chat_completions": {
         "path": "/compatible-mode/v1/chat/completions",
         "suffix": "/chat/completions"
@@ -230,6 +238,7 @@
       "https://help.aliyun.com/zh/model-studio/base-url",
       "https://help.aliyun.com/zh/model-studio/codex",
       "https://help.aliyun.com/zh/model-studio/token-plan-image-generation",
+      "https://help.aliyun.com/zh/model-studio/token-plan-video-generation",
       "https://help.aliyun.com/en/model-studio/qwen-audio-tts-voice-list",
       "https://help.aliyun.com/en/model-studio/fun-asr-flash-recorded-speech-recognition-http-api"
     ]

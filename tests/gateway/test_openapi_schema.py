@@ -56,6 +56,20 @@ def validator(name):
 
 
 class OpenApiSchemaTests(unittest.TestCase):
+    def test_video_request_admits_each_model_at_its_own_duration_floor(self):
+        check = validator("VideoRequest")
+        for model, minimum in (
+            ("grok-imagine-video-1.5-lite", 1),
+            ("wan3.0-video", 2),
+            ("happyhorse-1.1-t2v", 3),
+        ):
+            with self.subTest(model=model):
+                request = {"model": model, "prompt": "paper boat", "duration": minimum}
+                check.validate(request)
+                self.assertFalse(check.is_valid({**request, "duration": minimum - 1}))
+                self.assertFalse(check.is_valid({**request, "resolution": "1080p"}))
+                self.assertFalse(check.is_valid({**request, "callback_url": "https://example.invalid"}))
+
     def test_projected_system_one_profiles_admit_only_plain_text_noul(self):
         request_schema = validator("SystemOneDecisionRequest")
         result_schema = validator("SystemOneDecisionResult")
