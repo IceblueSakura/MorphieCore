@@ -5,6 +5,7 @@ pub mod generation;
 pub mod image_generation;
 pub mod speech_recognition;
 pub mod speech_synthesis;
+pub mod video_generation;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InputModality {

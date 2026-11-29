@@ -113,6 +113,15 @@ pub fn catalog() -> Result<Value, StartupError> {
             "transcription",
         ));
     }
+    if let Some(route) = topology.video_route(crate::topology::video::MODEL) {
+        models.push(task(
+            route.model.as_str(),
+            route.provider.as_str(),
+            route.credential.as_str(),
+            &route.execution,
+            "video",
+        ));
+    }
     for binding in catalog::decision_bindings() {
         let id = crate::provider::CredentialBindingId::new(binding.id)
             .map_err(|_| StartupError::Binding)?;

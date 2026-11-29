@@ -56,6 +56,7 @@ impl ModelView {
                 .or_else(|| topology.embedding_route(label).map(|r| &r.canonical_model))
                 .or_else(|| topology.transcription_model(label))
                 .or_else(|| topology.decision_route(label).map(|r| &r.model))
+                .or_else(|| topology.video_route(label).map(|r| &r.model))
                 .ok_or(StartupError::Binding)?;
             let metadata = topology
                 .model_metadata(canonical)

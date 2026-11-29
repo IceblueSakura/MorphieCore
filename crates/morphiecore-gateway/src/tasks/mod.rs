@@ -7,6 +7,7 @@ mod lifecycle;
 pub(crate) mod speech;
 pub(crate) mod transcode;
 pub(crate) mod transcription;
+pub(crate) mod video;
 
 use crate::{
     Credentials, StartupError,

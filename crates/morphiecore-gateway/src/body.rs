@@ -33,9 +33,11 @@ pub(super) struct Chunk {
 }
 pub(super) enum ResponseType {
     Json,
+    AcceptedJson,
     Text,
     EventStream,
     Audio,
+    Mp4,
 }
 pub(super) enum Message {
     Chunk(Chunk),
@@ -514,9 +516,10 @@ pub(super) async fn respond_producer(
     };
     let content_type = match response_type {
         ResponseType::Audio => first.audio_content_type.ok_or_else(ApiError::upstream)?,
-        ResponseType::Json => "application/json",
+        ResponseType::Json | ResponseType::AcceptedJson => "application/json",
         ResponseType::Text => "text/plain; charset=utf-8",
         ResponseType::EventStream => "text/event-stream",
+        ResponseType::Mp4 => "video/mp4",
     };
     // Conservatively freeze the candidate when HTTP response ownership leaves
     // this layer; encoding/queueing alone still never calls delivery.commit().
@@ -530,10 +533,15 @@ pub(super) async fn respond_producer(
         ended: false,
     });
     let mut response = Response::builder()
+        .status(if matches!(response_type, ResponseType::AcceptedJson) {
+            axum::http::StatusCode::ACCEPTED
+        } else {
+            axum::http::StatusCode::OK
+        })
         .header("content-type", content_type)
         .header("cache-control", "no-store")
         .header("x-content-type-options", "nosniff");
-    if matches!(response_type, ResponseType::EventStream) {
+    if matches!(response_type, ResponseType::EventStream | ResponseType::Mp4) {
         response = response.header("x-accel-buffering", "no");
     }
     response.body(body).map_err(|_| ApiError::upstream())

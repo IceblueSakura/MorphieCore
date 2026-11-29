@@ -515,6 +515,54 @@
         }
       }
     },
+    "/v1/morphiecore/videos": {
+      "post": {
+        "operationId": "submitVideo",
+        "summary": "Submit a text-to-video job on an explicitly activated binding",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/VideoRequest"}}}
+        },
+        "responses": {
+          "202": {
+            "description": "A job was accepted; this is not a completed video. No automatic resubmission.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/VideoJob"}}}
+          },
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/morphiecore/videos/{id}": {
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/VideoId"}}],
+      "get": {
+        "operationId": "getVideoJob",
+        "summary": "Read a job owned by the authenticated Agent",
+        "responses": {
+          "200": {
+            "description": "Current observed status; in-flight snapshots may be cached for the polling interval.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/VideoJob"}}}
+          },
+          "404": {"$ref": "#/components/responses/Error"},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/morphiecore/videos/{id}/content": {
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/VideoId"}}],
+      "get": {
+        "operationId": "downloadVideo",
+        "summary": "Stream a completed job's MP4 from its bound provider",
+        "responses": {
+          "200": {
+            "description": "Bounded MP4 stream. A failed or interrupted body is not a complete artifact.",
+            "content": {"video/mp4": {"schema": {"type": "string", "format": "binary"}}}
+          },
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
     "/v1/responses": {
       "post": {
         "operationId": "response",
@@ -609,6 +657,30 @@
       "apiKeyAuth": {"type": "apiKey", "in": "header", "name": "x-api-key", "description": "The same ingress token, not an upstream key. Duplicates and simultaneous Bearer auth are rejected."}
     },
     "schemas": {
+      "VideoId": {"type": "string", "pattern": "^vid_[0-9a-f]{32}$"},
+      "VideoRequest": {
+        "type": "object",
+        "required": ["model", "prompt", "duration"],
+        "additionalProperties": false,
+        "properties": {
+          "model": {"const": "grok-imagine-video-1.5-lite"},
+          "prompt": {"type": "string", "minLength": 1, "maxLength": 4096, "description": "Nonblank, at most 4096 UTF-8 bytes."},
+          "duration": {"type": "integer", "minimum": 1, "maximum": 8},
+          "resolution": {"enum": ["480p", "720p", null], "default": "480p"},
+          "aspect_ratio": {"enum": ["16:9", "9:16", "1:1", null], "default": "16:9"}
+        }
+      },
+      "VideoJob": {
+        "type": "object",
+        "required": ["id", "object", "model", "status"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"$ref": "#/components/schemas/VideoId"},
+          "object": {"const": "morphiecore.video"},
+          "model": {"const": "grok-imagine-video-1.5-lite"},
+          "status": {"enum": ["pending", "in_progress", "completed", "failed", "cancelled", "expired"]}
+        }
+      },
       "OpenAiDecisionRequest": {
         "type": "object", "required": ["model", "input", "questions"],
         "properties": {

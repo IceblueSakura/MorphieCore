@@ -16,6 +16,9 @@
     "grok-imagine-image-2.0": {
       "account": "primary"
     },
+    "grok-imagine-video-1.5-lite": {
+      "account": "primary"
+    },
     "qwen-image-3.0-pro": {
       "candidates": [
         {"binding": "aliyun-tokenplan-cn-qwen-image-3.0-pro-images", "account": "primary"},

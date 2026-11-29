@@ -139,6 +139,7 @@ pub enum ProviderOperation {
     OpenaiDecisions,
     SystemOne,
     GoogleDecisions,
+    Videos,
 }
 impl From<GenerationOperation> for ProviderOperation {
     fn from(operation: GenerationOperation) -> Self {

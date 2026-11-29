@@ -94,6 +94,10 @@
       "kind": "bearer"
     },
     "endpoints": {
+      "videos": {
+        "path": "/api/v1/videos",
+        "suffix": "/videos"
+      },
       "models": {
         "path": "/api/v1/models",
         "suffix": "/models"
@@ -109,7 +113,8 @@
     },
     "sources": [
       "https://openrouter.ai/docs/api/api-reference/models/list-all-models-and-their-properties",
-      "https://openrouter.ai/docs/api/reference/responses/overview"
+      "https://openrouter.ai/docs/api/reference/responses/overview",
+      "https://openrouter.ai/docs/api_reference/videos"
     ]
   },
   "modelbest": {

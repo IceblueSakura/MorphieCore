@@ -31,6 +31,10 @@ pub struct EmbeddingEntry {
 pub struct DecisionEntry {
     pub model: String,
 }
+#[derive(Clone, Debug)]
+pub struct VideoEntry {
+    pub model: String,
+}
 /// Explicit task activation. Empty task lists activate nothing.
 #[derive(Clone, Debug, Default)]
 pub struct TaskEntries {
@@ -40,4 +44,5 @@ pub struct TaskEntries {
     pub transcriptions: Vec<TranscriptionEntry>,
     pub embeddings: Vec<EmbeddingEntry>,
     pub decisions: Vec<DecisionEntry>,
+    pub videos: Vec<VideoEntry>,
 }

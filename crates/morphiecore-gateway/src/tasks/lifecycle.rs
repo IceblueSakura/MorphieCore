@@ -87,6 +87,9 @@ pub(super) trait TaskOutput: Send + 'static {
     type Route: TaskRoute + Send + Sync + 'static;
 
     fn response_type(&self) -> body::ResponseType;
+    fn expected_status(&self) -> u16 {
+        200
+    }
     fn receive_limit(
         &self,
         entry: &BoundTask<Self::Route>,
@@ -133,8 +136,16 @@ impl<T: TaskOutput> body::Produce for Exchange<T> {
                 limits,
                 limits.response_bytes.min(execution.response_body_limit),
             );
-            let receiver =
-                exchange::send(&runtime, &entry, prepared, deadline, limit, trace).await?;
+            let receiver = exchange::send_with_status(
+                &runtime,
+                &entry,
+                prepared,
+                deadline,
+                limit,
+                trace,
+                output.expected_status(),
+            )
+            .await?;
             output.publish(receiver, &entry, limits, lane, trace).await
         }
         .await;

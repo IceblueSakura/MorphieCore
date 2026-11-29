@@ -61,7 +61,7 @@ The runtime decides whether to issue a different request.
 
 Generation supports JSON and SSE delivery. Responses, native Messages and Google upstreams use streaming intake even for downstream JSON delivery. Chat retains the [qualified JSON exception](../refs/2026-10-27-client-ir-boundaries.md) for metadata and URL annotations without chunk carriers. Interactions uses stateless, full-history requests.
 
-All three Generation client protocols dispatch through the public model's configured candidate route. A Messages client request does not require a native Anthropic upstream. Standalone tasks (Embeddings, Images, Speech, Transcription) operate on distinct contracts outside Generation.
+All three Generation client protocols dispatch through the public model's configured candidate route. A Messages client request does not require a native Anthropic upstream. Standalone tasks (Embeddings, Images, Speech, Transcription, Decision and Video) operate on distinct contracts outside Generation.
 
 Generation topology types are task-specific; they carry no constant task discriminator. Standalone route types and topology compilation enforce cross-task public identity separation.
 
@@ -87,7 +87,7 @@ Stable configured names identify accounts; credential provenance owns security i
 |---|---|
 | `base_url` | Trusted origin only; no API prefix, query, fragment, or credentials |
 | `auth` | `{ "kind": "bearer" }`, `x_api_key`, `x_goog_api_key`, or `{ "kind": "oauth", "profile": "openai" \| "grok" }` |
-| `endpoints` | Closed map: `models`, `chat_completions`, `responses`, `messages`, `interactions`, `embeddings`, `images`, `speech`, `transcription` |
+| `endpoints` | Closed operation map declared by [`ProviderOperation`](../../crates/morphiecore-catalog/src/provider/definition.rs); includes the OpenRouter `videos` operation |
 | `path` | Concrete path relative to `base_url`; omitted operations are undeclared |
 | `suffix` | Operation-relative path appended to an account's complete API-root override; never infer version-prefix changes |
 | `auth` (endpoint) | Optional header override; cannot alter credential kind or OAuth profile |

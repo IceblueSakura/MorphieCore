@@ -52,6 +52,7 @@ impl Gateway {
             transcriptions,
             embeddings,
             decisions,
+            videos,
         } = entries;
         let credentials = credentials.into();
         let auth = auth::Auth::new(agents)?;
@@ -61,6 +62,7 @@ impl Gateway {
             crate::tasks::transcription::bind(&topology, transcriptions, &credentials)?;
         let embeddings = crate::tasks::embeddings::bind(&topology, embeddings, &credentials)?;
         let decisions = crate::tasks::decisions::bind(&topology, decisions, &credentials)?;
+        let videos = crate::tasks::video::bind(&topology, videos, &credentials)?;
         limits.validate()?;
         let transport = HttpTransport::with_environment_proxy(proxy, environment)
             .map_err(|_| StartupError::Transport)?;
@@ -71,6 +73,7 @@ impl Gateway {
             && transcriptions.is_empty()
             && embeddings.is_empty()
             && decisions.is_empty()
+            && videos.is_empty()
         {
             return Err(StartupError::Binding);
         }
@@ -83,6 +86,7 @@ impl Gateway {
                 .chain(speech.keys().map(String::as_str))
                 .chain(transcriptions.keys().map(String::as_str))
                 .chain(embeddings.keys().map(String::as_str))
+                .chain(videos.keys().map(String::as_str))
                 .chain(decisions.values().filter_map(|entry| {
                     let route = &entry.route;
                     (route.client == Some(crate::protocol::decision::Native::OpenAi)
@@ -130,6 +134,8 @@ impl Gateway {
                 transcriptions,
                 embeddings,
                 decisions,
+                videos,
+                video_jobs: crate::tasks::video::Jobs::default(),
                 models,
                 system_one_models,
                 text_models,

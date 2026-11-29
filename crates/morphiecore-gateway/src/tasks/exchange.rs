@@ -20,6 +20,18 @@ pub(super) async fn send<R>(
     limit: usize,
     trace: &mut Trace,
 ) -> Result<Receiver, ApiError> {
+    send_with_status(runtime, entry, prepared, deadline, limit, trace, 200).await
+}
+
+pub(super) async fn send_with_status<R>(
+    runtime: &Runtime,
+    entry: &BoundTask<R>,
+    prepared: PreparedTaskRequest,
+    deadline: Instant,
+    limit: usize,
+    trace: &mut Trace,
+    expected_status: u16,
+) -> Result<Receiver, ApiError> {
     trace.stage(Stage::Prepare);
     trace.executor(entry.provider.id.as_str());
     trace.named_account(entry.account.as_deref());
@@ -61,7 +73,8 @@ pub(super) async fn send<R>(
             trace.report.failure(None, &AttemptError::Transport(error));
             ApiError::transport_fact(error)
         });
-    let result = upstream.and_then(|upstream| Receiver::new(upstream, limit, trace));
+    let result = upstream
+        .and_then(|upstream| Receiver::with_status(upstream, limit, trace, expected_status));
     if let (Some(scopes), Err(error)) = (&entry.health, &result)
         && error.recovery.affects_health
     {
@@ -92,16 +105,26 @@ pub(super) struct Receiver {
     stream_capture: bool,
 }
 impl Receiver {
+    #[cfg(test)]
     pub(super) fn new(
         upstream: impl Into<Response>,
         limit: usize,
         trace: &mut Trace,
     ) -> Result<Self, ApiError> {
+        Self::with_status(upstream, limit, trace, 200)
+    }
+
+    fn with_status(
+        upstream: impl Into<Response>,
+        limit: usize,
+        trace: &mut Trace,
+        expected_status: u16,
+    ) -> Result<Self, ApiError> {
         let upstream = upstream.into();
         trace.stage(Stage::ResponseHead);
         let status = upstream.status().as_u16();
         trace.head(status);
-        if status != 200 {
+        if status != expected_status {
             let source = SourceFailureEvidence::http(status, b"", Observation::IntentionallyUnread);
             trace.report.source_failure(source);
             // Never wait for an optional error body after an authoritative failed head.

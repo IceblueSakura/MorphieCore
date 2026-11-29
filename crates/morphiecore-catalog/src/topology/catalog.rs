@@ -174,6 +174,7 @@ fn compile_catalog() -> Result<CompiledTopology, TopologyError> {
             }),
             embedding_bindings().iter().map(|b| b.route()).collect(),
         )?
+        .with_video()?
         .with_model_metadata(
             data::models()
                 .iter()
@@ -213,6 +214,10 @@ fn compile_catalog() -> Result<CompiledTopology, TopologyError> {
                         b.metadata(),
                     )
                 }))
-                .chain(data::transcription_metadata()),
+                .chain(data::transcription_metadata())
+                .chain(std::iter::once((
+                    ModelId::new(video::MODEL).expect("static video model"),
+                    ModelMetadata::new(1_790_812_800, "xAI")?,
+                ))),
         )
 }

@@ -36,7 +36,7 @@ pub use startup::credentials::Credentials;
 pub use startup::{
     entries::{
         DecisionEntry, EmbeddingEntry, Entry, ImageEntry, SpeechEntry, TaskEntries,
-        TranscriptionEntry,
+        TranscriptionEntry, VideoEntry,
     },
     error::StartupError,
     limits::Limits,

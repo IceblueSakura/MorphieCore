@@ -186,7 +186,7 @@ Key inheritance and validation rules:
 - **Thinking conversion:** Supply all six positive keys in `thinking_tokens` (requires at least one candidate selecting a conversion); `thinking_conversion: "budget_to_effort"` uses the [shared preset](../architecture/adaptation.md#thinking-budget-quantization) if `thinking_tokens` is omitted. Exact effort controls take precedence over numeric quantization; reviewed Gemini 4 bindings inherit response-effort scope projection unless overridden ([Google dialects](../architecture/provider-dialects.md#google-interactions)).
 - **Capability & history semantics:** Output clamping, effort nearest-level narrowing, cache-control policies, and reasoning-history handling follow [Adaptation](../architecture/adaptation.md#model-effective-values), [Provider Dialects](../architecture/provider-dialects.md), and [Client Requests](client-requests.md).
 
-Standalone tasks (`GPT Image`, `Gemini Nano Banana`, `Grok Imagine`, `Embeddings`, `Speech`, `Transcription`) configure a single `account` (and explicit `binding` when shared across origins, e.g. `qwen-audio-3.0-asr-flash` selecting `dashscope-qwen-asr` or `tokenplan-qwen-asr`) without multi-account recovery:
+Standalone tasks (Images, Embeddings, Speech, Transcription and [Video](api-reference.md#video-generation)) normally configure a single `account` (and explicit `binding` when shared across origins, e.g. `qwen-audio-3.0-asr-flash` selecting `dashscope-qwen-asr` or `tokenplan-qwen-asr`) without multi-account recovery:
 
 ```json
 {

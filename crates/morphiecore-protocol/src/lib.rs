@@ -43,6 +43,7 @@ pub mod speech;
 pub mod sse;
 pub mod stream;
 pub mod transcription;
+pub mod video;
 
 // Standalone operation dialects; registration does not activate a binding.
 pub mod aliyun_asr;

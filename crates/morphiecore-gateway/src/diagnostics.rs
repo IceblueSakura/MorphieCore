@@ -34,6 +34,9 @@ pub(super) fn operation(path: &str) -> &'static str {
         "/v1/images/generations" | "/v1/images/edits" => "images",
         "/v1/audio/speech" => "speech",
         "/v1/audio/transcriptions" => "transcription",
+        path if path == "/v1/morphiecore/videos" || path.starts_with("/v1/morphiecore/videos/") => {
+            "video"
+        }
         _ => "other",
     }
 }

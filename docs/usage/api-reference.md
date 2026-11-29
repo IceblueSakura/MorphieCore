@@ -8,6 +8,7 @@ See [Client Requests](client-requests.md) for generation protocols and [OpenAPI]
 
 - [HTTP API](#http-api)
   - [Static image generation](#static-image-generation)
+  - [Video generation](#video-generation)
   - [Speech synthesis](#speech-synthesis)
   - [Audio transcription](#audio-transcription)
   - [Embeddings](#embeddings)
@@ -43,6 +44,9 @@ Standalone endpoints require explicit model activation:
 | `POST /typesafe/v1/systemone` | TypeSafe Noul, Choice, and Score with keyed answers |
 | `POST /v1/images/generations` | Static inline images or preview SSE |
 | `POST /v1/images/edits` | Static multipart edits or preview SSE |
+| `POST /v1/morphiecore/videos` | Submit a text-to-video job |
+| `GET /v1/morphiecore/videos/{id}` | Query an Agent-owned job |
+| `GET /v1/morphiecore/videos/{id}/content` | Download a completed job's MP4 |
 | `POST /v1/audio/speech` | Binary audio or audio delta SSE |
 | `POST /v1/audio/transcriptions` | Multipart upload (`json`, `text`, or JSON SSE) |
 
@@ -53,6 +57,30 @@ The [OpenAPI summary](../openapi.json) describes envelopes and selected constrai
 Enable `gpt-image-2.6-flare` or `gpt-image-2.6-sunburst` in `models.json` with a named `openai` Platform API-key account, or enable `qwen-image-3.0-pro`, `gemini-nano-banana-2.1` or `grok-imagine-image-2.0`, to serve standard OpenAI `POST /v1/images/generations` (JSON) and `POST /v1/images/edits` (`multipart/form-data`, using `image` or repeated `image[]`) without custom profile headers. All models return bounded inline Base64 artifacts defaulting to PNG, and support `output_format` (`png`, `jpeg`, `webp`) plus `output_compression` (`0..=100` for `jpeg`/`webp`). When an upstream native encoding differs or recompression is requested, the gateway normalizes via the operator-configured [FFmpeg executable](gateway-configuration.md#media-format-transcoding) without altering image dimensions (matching encodings with no recompression pass through without FFmpeg; if the upstream omits `created`, the gateway records preparation time, and native accounting is omitted). Direct-input edits accept up to 16 declared `image/png`, `image/jpeg` or `image/webp` sources within an 8 MiB aggregate raw input budget. On OpenAI GPT Image targets, preview SSE streaming (`stream: true`, `n: 1`, `partial_images: 0..=3`), PNG `mask` (< 4,000,000 bytes bound to source 0), `input_fidelity`, `quality`, `background` (`transparent`/`opaque`/`auto`), `moderation` (Generate-only) and `safety_identifier` work natively. On Qwen/Gemini/Grok, `stream: true` (`n: 1`) completes statically and returns a single `completed` SSE frame (without preview images or synthesized `usage`); `mask`, `background: "transparent"`, exceeding `n` limits (1 on Gemini/Grok, 6 on Qwen) and exact `size` on Gemini/Grok reject, while advisory `quality`, `background: "opaque"`, `moderation`, `input_fidelity`, `partial_images`, `safety_identifier` and Gemini/Qwen `user` hints are omitted. Neither `file_id`/JSON edit references, SVG, nor GIF is admitted.
 
 See [Qwen model configuration](gateway-configuration.md#qwen-image-candidates) for activation and [native static images](../architecture/adaptation.md#native-static-images) for exact field rules.
+
+### Video generation
+
+Activate `grok-imagine-video-1.5-lite` under `models` with a named `openrouter` API-key account, as in [`models.tasks.example.json`](../../config/models.tasks.example.json). This binding targets OpenRouter `x-ai/grok-imagine-video-1.5-lite`, not the project's Grok OAuth account. Use the gateway Agent key for all three requests. This is a MorphieCore HTTP API, not the retired OpenAI Videos SDK interface.
+
+Submit JSON to `POST /v1/morphiecore/videos`:
+
+```json
+{
+  "model": "grok-imagine-video-1.5-lite",
+  "prompt": "A red paper boat drifts on a blue pond.",
+  "duration": 2,
+  "resolution": "480p",
+  "aspect_ratio": "16:9"
+}
+```
+
+Use a nonblank prompt of at most 4096 UTF-8 bytes and an integer duration of 1–8 seconds. Resolution is `480p` (default) or `720p`. Aspect ratio is `16:9` (default), `9:16` or `1:1`. These are native generation controls, not exact encoded dimensions or playback duration guarantees; the gateway does not reframe or transcode the output. Reference media, editing, callbacks and custom output destinations are not accepted.
+
+1. A `202` reply includes `id`, `object: "morphiecore.video"`, `model` and `status`. Acceptance does not mean rendering succeeded. Submission is not idempotent and the gateway does not resend it.
+2. Poll `GET /v1/morphiecore/videos/{id}` every 10 seconds or longer. `pending` and `in_progress` are nonterminal; `completed`, `failed`, `cancelled` and `expired` are terminal. The gateway does not poll in the background or expose native error text.
+3. After `completed`, download `GET /v1/morphiecore/videos/{id}/content` to an MP4 file. The gateway serves the full stream, without Range support, up to 32 MiB and the configured response-byte limit, whichever is smaller. A truncated or errored transfer is not a complete file. Before completion or after a failed terminal, content returns `409 video_not_ready`.
+
+IDs are private to the submitting Agent and current gateway process. Another Agent, local expiry (one hour), or a restart yields `404`; fetch results while available. A full job table returns `429` before submitting. Ending a request or letting its ID expire does not cancel the upstream job or prevent billing. See [video job authority](../architecture/runtime-and-routing.md#video-job-authority).
 
 ### Speech synthesis
 

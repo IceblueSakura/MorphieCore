@@ -10,6 +10,7 @@ pub struct PreparedTaskRequest {
     origin: TrustedOrigin,
     path: EndpointPath,
     auth: AuthScheme,
+    method: &'static str,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
 }
@@ -28,8 +29,20 @@ impl PreparedTaskRequest {
             auth: provider
                 .entry(operation)
                 .map_or(provider.auth, |entry| entry.auth),
+            method: "POST",
             headers,
             body,
+        }
+    }
+    pub fn get(
+        provider: &ProviderDefinition,
+        path: EndpointPath,
+        operation: ProviderOperation,
+        headers: Vec<(String, String)>,
+    ) -> Self {
+        Self {
+            method: "GET",
+            ..Self::new(provider, path, operation, headers, Vec::new())
         }
     }
     /// Resolving a secret never re-encodes the task or changes its trusted target.
@@ -46,7 +59,7 @@ impl PreparedTaskRequest {
         Ok(UpstreamRequest {
             origin: self.origin.as_str().into(),
             path: self.path.as_str().into(),
-            method: "POST",
+            method: self.method,
             safe_headers: self.headers,
             auth_header: self.auth.auth_header(secret),
             body: self.body,

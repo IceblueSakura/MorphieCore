@@ -2,7 +2,7 @@
 use super::{
     entries::{
         DecisionEntry, EmbeddingEntry, Entry, ImageEntry, SpeechEntry, TaskEntries,
-        TranscriptionEntry,
+        TranscriptionEntry, VideoEntry,
     },
     error::StartupError,
 };
@@ -204,7 +204,7 @@ impl Models {
                         });
                         (
                             &route.endpoint.provider,
-                            &route.endpoint.id,
+                            route.endpoint.id.as_str(),
                             &route.endpoint.execution,
                             "images",
                         )
@@ -217,7 +217,7 @@ impl Models {
                         });
                         (
                             &route.endpoint.provider,
-                            &route.endpoint.id,
+                            route.endpoint.id.as_str(),
                             &route.endpoint.execution,
                             "speech",
                         )
@@ -236,7 +236,7 @@ impl Models {
                         });
                         (
                             &route.endpoint.provider,
-                            &route.endpoint.id,
+                            route.endpoint.id.as_str(),
                             &route.endpoint.execution,
                             "transcription",
                         )
@@ -249,9 +249,22 @@ impl Models {
                         });
                         (
                             &route.endpoint.provider,
-                            &route.endpoint.id,
+                            route.endpoint.id.as_str(),
                             &route.endpoint.execution,
                             "embeddings",
+                        )
+                    } else if let Some(route) = catalog.video_route(&label) {
+                        if config.binding.is_some() {
+                            return Err(invalid());
+                        }
+                        entries.videos.push(VideoEntry {
+                            model: label.clone(),
+                        });
+                        (
+                            &route.provider,
+                            route.credential.as_str(),
+                            &route.execution,
+                            "video",
                         )
                     } else {
                         return Err(StartupError::Binding);
@@ -262,13 +275,8 @@ impl Models {
                 if !account.enabled || account.provider.auth.kind() != execution.credential_kind {
                     return Err(StartupError::Credentials);
                 }
-                let mut described = super::inspection::task(
-                    &label,
-                    provider.as_str(),
-                    binding.as_str(),
-                    execution,
-                    task,
-                );
+                let mut described =
+                    super::inspection::task(&label, provider.as_str(), binding, execution, task);
                 described["account"] = serde_json::json!(name);
                 explanation.push(described);
                 credentials.select_task(label, account.binding_id());

@@ -36,7 +36,7 @@ All three executables (`morphiecore`, `morphiecore-auth`, `morphiecore-upstream`
 
 Ctrl-C shuts down the listener and cancels in-flight upstream work.
 
-For Rust embedding, `Gateway::new` takes a compiled topology and one `TaskEntries` value with separate Generation, Images, Speech, Transcription, Embeddings and Decision lists. Empty lists activate nothing. Credentials and limits remain explicit; the embedded constructor does not opt into environment proxies. Each Generation entry names one client protocol (Chat, Responses or Messages); file-configured Generation models expose all three. Decision activation remains task-local in both the [service configuration](gateway-configuration.md#decision-models) and [embedding entries](../../crates/morphiecore-gateway/src/startup/entries.rs).
+For Rust embedding, `Gateway::new` takes a compiled topology and one `TaskEntries` value with separate Generation, Images, Speech, Transcription, Embeddings, Video and Decision lists. Empty lists activate nothing. Credentials and limits remain explicit; the embedded constructor does not opt into environment proxies. Each Generation entry names one client protocol (Chat, Responses or Messages); file-configured Generation models expose all three. Decision activation remains task-local in both the [service configuration](gateway-configuration.md#decision-models) and [embedding entries](../../crates/morphiecore-gateway/src/startup/entries.rs).
 
 ### Binary-only SSH releases
 

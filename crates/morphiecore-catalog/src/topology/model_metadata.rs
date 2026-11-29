@@ -55,6 +55,10 @@ impl CompiledTopology {
                     .embedding_routes
                     .values()
                     .any(|r| r.canonical_model == id)
+                && self
+                    .video_route
+                    .as_ref()
+                    .is_none_or(|route| route.model != id)
             {
                 return Err(TopologyError::UnknownCanonicalModel);
             }

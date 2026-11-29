@@ -12,6 +12,7 @@ pub(super) enum ErrorKind {
     InvalidRequest,
     DecisionBlocked,
     DecisionRefused,
+    VideoNotReady,
     StatefulApiDisabled,
     ReasoningHistoryRequired,
     Upstream,
@@ -40,6 +41,7 @@ impl ErrorKind {
             Self::InvalidRequest => "gateway.invalid_request",
             Self::DecisionBlocked => "gateway.decision_blocked",
             Self::DecisionRefused => "gateway.decision_refused",
+            Self::VideoNotReady => "gateway.video_not_ready",
             Self::StatefulApiDisabled => "gateway.stateful_api_disabled",
             Self::ReasoningHistoryRequired => "gateway.reasoning_history_required",
             Self::Upstream => "gateway.upstream",
@@ -68,6 +70,7 @@ impl ErrorKind {
             Self::InvalidRequest => "invalid_request",
             Self::DecisionBlocked => "decision_blocked",
             Self::DecisionRefused => "decision_refused",
+            Self::VideoNotReady => "video_not_ready",
             Self::StatefulApiDisabled => "stateful_api_disabled",
             Self::ReasoningHistoryRequired => "reasoning_history_required",
             Self::Upstream => "upstream_error",
@@ -240,6 +243,10 @@ impl ApiError {
     pub fn body(&self) -> serde_json::Value {
         // OpenAI's codes and wording; pi matches the message, opencode the body.
         let (kind, message) = match self.kind {
+            ErrorKind::VideoNotReady => (
+                "invalid_request_error",
+                "Video content is only available for completed jobs.".into(),
+            ),
             ErrorKind::ReasoningHistoryRequired => (
                 "invalid_request_error",
                 "This target requires reasoning history for thinking-enabled tool use, but Standard Chat cannot return it. The gateway will not disable thinking automatically. Explicitly set reasoning_effort to none, or select a compatible model/API.".into(),

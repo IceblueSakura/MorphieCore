@@ -20,6 +20,7 @@ See [Architecture Overview](index.md) for system boundaries and core IR semantic
   - [Streaming and delivery](#streaming-and-delivery)
     - [Semantic stream normalization](#semantic-stream-normalization)
     - [Reverse-proxy delivery](#reverse-proxy-delivery)
+  - [Video job authority](#video-job-authority)
     - [Optional delta coalescing](#optional-delta-coalescing)
   - [Credentials and security](#credentials-and-security)
     - [Trusted account targets](#trusted-account-targets)
@@ -225,6 +226,12 @@ MorphieCore operates behind a loopback-bound reverse proxy:
 Configured via [`DeltaCoalescing`](../../crates/morphiecore-runtime/src/execution/delivery/coalescing.rs) (default 50 ms / 16 KiB bounds):
 - Merges consecutive adjacent `PartKind::Text` fragments into larger downstream frames.
 - Flushes immediately upon non-text events, usage reports, or timer expiration.
+
+### Video job authority
+
+The [video API](../usage/api-reference.md#video-generation) is a separate async job service, not Generation continuation or a compatibility shim for the retired OpenAI Videos API. One explicit OpenRouter binding owns submit, status and full MP4 retrieval. Submit is dispatched once; the gateway does not retry, switch accounts or start background polls. A disconnect before receiving the submission receipt can leave a billed upstream job without a usable local ID.
+
+The gateway keeps at most 256 in-memory job slots, including in-flight submissions reserved before dispatch. An opaque random public ID is scoped to the authenticated Agent and bound account. A record expires for lookups after one hour and is reclaimed on submission. Polls share one in-flight lease per job with a ten-second minimum interval. No permanent job store or upstream cancellation is exposed. The validated upstream ID can extend only the configured operation path; provider-returned polling and artifact URLs are never fetched or exposed. The content proxy uses the same trusted upstream origin and credentials, with bounded MP4 streaming and no redirects. A late transport error fails the downstream body, not a fabricated complete file. Video exchanges skip private body capture so signed artifact URLs never enter diagnostic payloads.
 
 ### Credentials and security
 

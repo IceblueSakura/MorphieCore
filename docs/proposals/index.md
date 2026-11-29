@@ -8,7 +8,7 @@ The expansion proposals are modularized by operational domain:
 | Domain | Proposal document | Scope & Target Stage | Status |
 |---|---|---|---|
 | **Decision extensions** | [Decision API Extension Proposals](decisions-api.md) | Stage 4: selected cross-family directions | Remaining contracts under review |
-| **Multimodal Operations** | [Multimodal Media Proposals](multimodal.md) | Stage 4: Unselected Speech/ASR extensions, non-static Image controls/streaming, and async Video | Pending review |
+| **Multimodal Operations** | [Multimodal Media Proposals](multimodal.md) | Stage 4: Unselected Speech, ASR, Image and Video extensions | Pending review |
 | **Tasks & Counting** | [Standalone Tasks and Token Counting](tasks-and-counting.md) | Deferred: Messages counting. Unscheduled: Responses input-token counting and Embedding extensions | Pending review |
 | **Files & Uploads** | [Files and Uploads Resource Proposals](files-and-uploads.md) | Stage 4: Files management, multipart uploads | Pending review |
 | **Stage 5 Backlog** | [Stage 5 Unscheduled Proposals Backlog](stage5-backlog.md) | Stage 5: Native batch, Realtime, Context compaction, Citations; other deferred directions retain separate scheduling | Unscheduled |
@@ -54,7 +54,7 @@ Detailed operation designs remain proposals; stage-4/5 work is not an exit condi
 
 Code and tests describe current behavior, not authority over official contracts. The accepted [standards reset and Generation redesign](../architecture/decisions.md#scope-and-activation-decisions) governs further modality implementation and supersedes conflicting legacy mapping assumptions here. This document records unselected operation/resource designs, not a catalog or conformance claim. Provider and binding availability belongs to [the catalog](../../crates/morphiecore-catalog/src/topology/catalog.rs) and [startup](../../crates/morphiecore-gateway/src/startup/bootstrap.rs).
 
-Under the [stage-4 pending scope](../roadmap/index.md#stage-4-pending-scope), Decision extensions, Files/Uploads, Video, and unselected Audio/Image extensions advance as scheduled; only their own contract selection and actual dependencies constrain a slice. The proposals below do not approve new IR layouts, delivery dialects, comprehensive coverage or bindings.
+Under the [stage-4 pending scope](../roadmap/index.md#stage-4-pending-scope), Decision extensions, Files/Uploads and unselected media extensions advance as scheduled; only their own contract selection and actual dependencies constrain a slice. The proposals below do not approve new IR layouts, delivery dialects, comprehensive coverage or bindings.
 
 The subsequent Embedding selections are recorded in Architecture: [four-way encoding](../architecture/index.md#embedding-encoding-compatibility), sample-centered inputs and [report/identity projection](../architecture/index.md#google-embedding-compatibility) are implemented. Complete downstream usage with explicit request-based approximation supersedes missing-usage delivery; it does not reopen the deferred counting endpoint. This document retains only unselected Embedding extensions.
 
@@ -62,7 +62,7 @@ The delivered [native Decision profiles](../usage/api-reference.md#decisions) ar
 
 ## Requested scope
 
-The user selected OpenAI-first downstream contracts, broad coverage of current audio and image APIs, and no compatibility work for historical protocols. The subsequent five-stage plan explicitly adds video API/implementation adaptation to stage 4. OpenAI-first does not mean OpenAI-only upstream execution; video operations and concrete endpoints remain to be selected from current protocol evidence.
+The user selected OpenAI-first downstream contracts, broad coverage of current audio and image APIs, and no compatibility work for historical protocols. OpenAI-first does not mean OpenAI-only upstream execution. The initial standalone video profile uses a MorphieCore API instead of reproducing retired OpenAI endpoints.
 
 | Requested surface | Expansion goal |
 |---|---|
@@ -74,7 +74,7 @@ The user selected OpenAI-first downstream contracts, broad coverage of current a
 | `POST /v1/audio/transcriptions` | Implemented across 9 formats; only subtitle/diarized streaming remains unselected |
 | `POST /v1/audio/translations` | Deferred audio-translation contract |
 | `POST /v1/images/generations` & `/v1/images/edits` | Implemented statically; only ratio/resolution tiers, spooling, and non-GPT preview SSE remain unselected |
-| Video APIs, concrete operations/endpoints pending | Adapt selected video input/output or generation operations, including their execution lifecycle and artifact delivery |
+| Video extensions | [Text-to-video is implemented](../usage/api-reference.md#video-generation); other provider and media profiles require separate selection |
 | Batch APIs | Stage 5, unscheduled: submit and manage asynchronous batches of supported typed tasks |
 | Files/multipart Uploads | Stage 4: manage reusable files and bounded multipart upload resources |
 | Realtime APIs, concrete contracts pending | Stage 5, unscheduled: select client/session, transport, interruption and recovery contracts |
@@ -87,7 +87,7 @@ Completeness means covering the selected current operation contracts, not only t
 
 Do not add Legacy Completions, old DALL-E-only behavior or image variations for historical parity. Existing current Chat Completions and Messages contracts are not deprecated merely by this expansion. A still-current endpoint's documented older-model restriction is not permission to invent a newer equivalent.
 
-The earlier exclusion of video is superseded by the stage-4 modality scope; it does not select a particular video-generation or editing contract yet. Realtime/Live is an unscheduled stage-5 topic, not part of stage-4 media delivery. Google-native downstream endpoints, Vector Stores, Assistants and fine-tuning remain outside this expansion. Hosted tools have their own unscheduled stage-5 work. Custom voice creation and consent management remain an [open scope decision](#open-decisions). Standalone image support does not automatically implement the Responses image-generation tool.
+Realtime/Live is an unscheduled stage-5 topic, not part of stage-4 media delivery. Google-native downstream endpoints, Vector Stores, Assistants and fine-tuning remain outside this expansion. Hosted tools have their own unscheduled stage-5 work. Custom voice creation and consent management remain an [open scope decision](#open-decisions). Standalone image support does not automatically implement the Responses image-generation tool.
 
 The initial vendor comparison is a checklist, not a protocol oracle. Endpoint names do not determine task ownership: Gemini can synthesize speech through a generation endpoint, Responses can be stateless, and Anthropic permits consecutive same-role turns. Use the [official references](#protocol-references), not the comparison's historical restrictions.
 
@@ -95,7 +95,7 @@ The initial vendor comparison is a checklist, not a protocol oracle. Endpoint na
 
 ### Proposed ownership
 
-One typed semantic core does not require one universal `GenerationRequest`. Standalone operations must not be forced through ordinary Generation execution. Conversational media remains Generation content; select video operation ownership before adding a new task or lifecycle.
+One typed semantic core does not require one universal `GenerationRequest`. Standalone operations must not be forced through ordinary Generation execution. Conversational media remains Generation content, separate from the [standalone video job lifecycle](../architecture/runtime-and-routing.md#video-job-authority).
 
 | Surface | Semantic or service owner | Execution owner | Reuse from Generation |
 |---|---|---|---|
@@ -106,7 +106,7 @@ One typed semantic core does not require one universal `GenerationRequest`. Stan
 | Speech | Existing SpeechSynthesis task | Independent synthesis and delivery | Shared audio values, not a conversation response |
 | Transcriptions/translations | Proposed AudioToText family with `Transcribe` and `Translate` variants | Shared audio-input infrastructure, distinct operation admission | Shared media values, not Generation events |
 | Image generations/edits | Proposed Image family with `Generate` and `Edit` variants | Shared image execution infrastructure, distinct operation admission | Shared media values and artifacts |
-| Video operations | Task/content and optional job owners to be selected per operation | Native synchronous/asynchronous lifecycle, as required by the selected API | Shared media, timing and artifact values without borrowing Generation completion |
+| Video extensions | Existing standalone async job or a separately selected owner | Native lifecycle, as required by the selected API | Shared media, timing and artifact values without borrowing Generation completion |
 | Files/Uploads | Resource-operation contracts | Resource service | Inert content references, not the conversation resource table |
 | Batches | Job contract containing allowlisted typed task requests | Durable job coordination | Generation as one supported record type |
 
@@ -303,7 +303,7 @@ These recommendations have not been adopted merely by requesting this document.
 | Batch execution | Recommend native Provider batches. A gateway scheduler is a separate product with different billing, timing and cancellation semantics | Batch implementation |
 | Batch composition | Select compatible model/deployment restrictions and supported endpoint set; recommend explicit rejection over implicit cross-target splitting | Batch admission |
 | Custom voices | Recommend authorized voice references first; voice creation/consent management as a separate resource slice. Broader audio resource coverage may be selected explicitly. `TaskKind::VoiceDesign` and `TaskKind::VoiceClone` exist only as unactivated enum variants, establishing no request/result contract, route, binding or voice-resource implementation | Voice-resource endpoints, not ordinary speech |
-| Video contracts | Select current operations/endpoints, task versus content ownership, artifact access and any required job lifecycle before implementation | Video implementation, not stages 1–3 |
+| Video extensions | Select each additional operation, input carrier, binding or job lifecycle before implementation | Only the extension being considered |
 | Realtime design | Client scenario, session/transport and interruption/recovery contracts are unselected; keep stage 5 unscheduled | Realtime implementation |
 | Later-operation selection | Follow the [Stage 4 pending scope](../roadmap/index.md#stage-4-pending-scope) and select contracts per slice. All stage-5 tasks remain unscheduled. | Per-operation design, activation and full-chain acceptance |
 

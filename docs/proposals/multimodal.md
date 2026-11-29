@@ -1,6 +1,6 @@
 # Multimodal Media Proposals
 
-This document covers only **unselected** future media extensions beyond the delivered [static Images](../architecture/adaptation.md#native-static-images), Speech, and Transcription operations.
+This document covers only **unselected** future media extensions beyond the delivered [static Images](../architecture/adaptation.md#native-static-images), Speech, Transcription and [text-to-video](../usage/api-reference.md#video-generation) operations.
 
 See [Proposals Framework](index.md) for shared boundaries and [Roadmap](../roadmap/index.md#stage-4-pending-scope) for Stage 4 scheduling and exit gates.
 
@@ -57,5 +57,6 @@ Any future native preview streaming beyond GPT Image requires task-specific `Pre
 
 ## Video API and implementation
 
-Async video generation remains pending [operation selection](../roadmap/index.md#stage-4-pending-scope), using native async job lifecycles (such as Grok `POST /v1/videos/generations` → `request_id` + `GET /v1/videos/{request_id}` polling with USD ticks and no cancellation endpoint) rather than synchronous waits or relabeling non-OpenAI jobs as OpenAI compatibility.
-- Separate conversational video content from standalone video jobs; specify job submission identity, bounded polling, cancellation, artifact URL authorization (never unrestricted server-side fetching), and honest completion before implementation.
+The initial [standalone text-to-video profile](../usage/api-reference.md#video-generation) is delivered through OpenRouter. Further providers, reference inputs, video editing and extension, durable jobs, callbacks and new artifact carriers are unselected. Direct [xAI video](https://docs.x.ai/developers/rest-api-reference/inference/videos.md) documents API-key authentication, not access with the existing Grok OAuth binding. [OpenAI Videos](https://developers.openai.com/api/docs/guides/video-generation) is shut down; do not use it as the public compatibility baseline.
+
+Keep conversational video content separate from standalone jobs. Qualify each new provider's submission identity, status authority, cancellation and artifact access before admitting it. A native callback or artifact URL does not authorize the gateway to contact arbitrary destinations.

@@ -16,6 +16,7 @@ mod model_metadata;
 pub mod route;
 pub mod speech;
 pub mod transcription;
+pub mod video;
 
 pub use compile::{CompiledTopology, TopologyError, compile};
 pub use endpoint::{Endpoint, EndpointTarget, ExecutionContract};
