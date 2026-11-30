@@ -284,17 +284,14 @@ async fn authenticated(state: Arc<Runtime>, mut request: Request, next: Next) ->
             ),
         );
     };
+    request.extensions_mut().insert(agent.clone());
+    let Some(diagnostics) = &state.diagnostics else {
+        return next.run(request).await;
+    };
     let request_id = request
         .extensions()
         .get::<crate::ingress::correlation::RequestId>()
         .cloned();
-    request.extensions_mut().insert(agent.clone());
-    if let Some(id) = &request_id {
-        request.extensions_mut().insert(id.clone());
-    }
-    let Some(diagnostics) = &state.diagnostics else {
-        return next.run(request).await;
-    };
     let emitted = crate::diagnostics::Emitted::default();
     request.extensions_mut().insert(emitted.clone());
     let operation = crate::diagnostics::operation(request.uri().path());

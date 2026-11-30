@@ -217,15 +217,10 @@ async fn diagnostic_status_and_final_intake_are_from_the_original_attempt() {
             if status == 200 { 502 } else { status }
         );
     }
-    let logs = exporter.get_emitted_logs().unwrap();
+    let logs = exporter.logs();
     assert_eq!(logs.len(), 3);
     for (log, status) in logs.iter().zip([429i64, 503, 200]) {
-        assert!(
-            log.record
-                .attributes_iter()
-                .any(|(key, value)| key.as_str() == "http.response.status_code"
-                    && *value == opentelemetry::logs::AnyValue::from(status))
-        );
+        assert_eq!(log["attributes"]["http.response.status_code"], status);
     }
     assert!(!format!("{logs:?}").contains("synthetic-private"));
     let (tx, source, _, _) = upstream(503, "application/json");
@@ -316,10 +311,7 @@ async fn diagnostic_status_and_final_intake_are_from_the_original_attempt() {
             .windows(b"response.completed".len())
             .any(|value| value == b"response.completed")
     );
-    assert!(
-        !format!("{:?}", exporter.get_emitted_logs().unwrap())
-            .contains("synthetic-private-fingerprint")
-    );
+    assert!(!format!("{:?}", exporter.logs()).contains("synthetic-private-fingerprint"));
 }
 #[tokio::test]
 async fn upstream_failures_reach_clients_as_agent_error_classes() {
@@ -1260,16 +1252,10 @@ async fn dropping_body_records_cancelled_summary_before_aborting_the_producer() 
     let _permit = bounded(gate.state.permits.clone().acquire_owned())
         .await
         .unwrap();
-    let logs = exporter.get_emitted_logs().unwrap();
+    let logs = exporter.logs();
     assert_eq!(logs.len(), 1);
-    assert_eq!(logs[0].record.severity_text(), Some("INFO"));
-    assert!(
-        logs[0]
-            .record
-            .attributes_iter()
-            .any(|(key, value)| key.as_str() == "morphiecore.outcome"
-                && *value == opentelemetry::logs::AnyValue::from("cancelled"))
-    );
+    assert_eq!(logs[0]["level"], "INFO");
+    assert_eq!(logs[0]["attributes"]["morphiecore.outcome"], "cancelled");
 }
 
 #[tokio::test]
@@ -1481,7 +1467,7 @@ async fn attempt_wait_attribution_and_hold_deadline_are_explicit() {
 #[tokio::test]
 async fn projected_content_and_http_eof_are_separate_from_handoff() {
     use axum::{Router, routing::post};
-    use opentelemetry::trace::SpanKind;
+
     use tower::ServiceExt;
 
     let (input, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(2);
@@ -1504,7 +1490,7 @@ async fn projected_content_and_http_eof_are_separate_from_handoff() {
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let mut gate = gateway(Limits::default());
-    let (sink, _, spans) = crate::diagnostics::Sink::memory_signals(crate::LogLevel::Warn);
+    let (sink, records) = crate::diagnostics::Sink::memory_at(crate::LogLevel::Warn);
     let state = Arc::get_mut(&mut gate.state).unwrap();
     state.transport = crate::transport::http::HttpTransport::with_environment_proxy(None, false)
         .unwrap()
@@ -1539,11 +1525,10 @@ async fn projected_content_and_http_eof_are_separate_from_handoff() {
     }
     assert!(!String::from_utf8_lossy(&received).contains("[DONE]"));
     assert!(
-        spans
-            .get_finished_spans()
-            .unwrap()
+        records
+            .spans()
             .iter()
-            .all(|span| span.span_kind != SpanKind::Client),
+            .all(|span| span["name"] != "gateway.upstream.http"),
         "the client span must remain open after headers and content"
     );
 
@@ -1564,37 +1549,35 @@ async fn projected_content_and_http_eof_are_separate_from_handoff() {
         1
     );
 
-    let spans = spans.get_finished_spans().unwrap();
+    let spans = records.spans();
     let [client] = spans
         .iter()
-        .filter(|span| span.span_kind == SpanKind::Client)
+        .filter(|span| span["name"] == "gateway.upstream.http")
         .collect::<Vec<_>>()[..]
     else {
         panic!("one client span per send")
     };
     let attempt = spans
         .iter()
-        .find(|span| span.name == "gateway.attempt")
+        .find(|span| span["name"] == "gateway.attempt")
         .unwrap();
-    assert_eq!(client.parent_span_id, attempt.span_context.span_id());
-    assert_eq!(
-        client.span_context.trace_id(),
-        attempt.span_context.trace_id()
-    );
+    assert_eq!(client["parent_span_id"], attempt["span_id"]);
+    assert_eq!(client["trace_id"], attempt["trace_id"]);
+    let milestones = records.milestones();
     let event = |name: &str| {
-        let events: Vec<_> = attempt
-            .events
+        let events: Vec<_> = milestones
             .iter()
-            .filter(|event| event.name == name)
+            .filter(|event| event["span_id"] == attempt["span_id"] && event["name"] == name)
             .collect();
         assert_eq!(events.len(), 1, "{name}");
-        events[0].timestamp
+        events[0]["time_us"].as_u64().unwrap()
     };
+    let client_end = client["time_us"].as_u64().unwrap() + client["duration_us"].as_u64().unwrap();
     let content = event("gateway.client.first_projected_content");
     let terminal = event("gateway.upstream.terminal");
     let validated_eof = event("gateway.upstream.eof");
     assert!(event("gateway.upstream.headers") <= content);
-    assert!(content <= terminal && terminal <= client.end_time && client.end_time <= validated_eof);
+    assert!(content <= terminal && terminal <= client_end && client_end <= validated_eof);
     assert!(validated_eof <= event("gateway.client.final_handoff"));
 }
 

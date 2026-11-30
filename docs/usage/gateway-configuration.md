@@ -37,7 +37,6 @@ The repository's [`config/`](../../config/) directory contains public templates,
 | [`models.tasks.example.json`](../../config/models.tasks.example.json) | Optional existing Embedding, Images, Speech and explicit Transcription binding selection, without Generation overrides |
 | [`pi-deepseek.example.json`](../../config/pi-deepseek.example.json) | Optional pi client model declaration for DeepSeek through the gateway; merge into pi's `models.json`, not gateway model configuration. See [Chat Completions](client-requests.md#chat-completions) |
 | [`nginx.example.conf`](../../config/nginx.example.conf) | Optional TLS virtual host, gzip SSE, proxy safety controls and example pre-authentication limits; include from `http {}` |
-| [`otelcol.example.yaml`](../../config/otelcol.example.yaml), [`otelcol.example.service`](../../config/otelcol.example.service) | Optional loopback diagnostics receiver and user unit; see [setup and retention](deployment.md#loopback-file-receiver) |
 
 Choose one model template as `models.json`, or combine selected entries under one `models` object. The loader does not merge files, expand placeholders or discover templates. Unused Provider declarations in `accounts.json` must be removed before validation if those accounts are not provisioned.
 
@@ -91,7 +90,7 @@ Replace **each** Agent-key placeholder with an independently generated high-entr
 | `oauth` | Global credential-maintenance timing |
 | `delivery` | Total request deadline, FFmpeg executable (`ffmpeg`), and text batching (`delta_coalescing`) |
 | `resources` | Concurrent exchanges, request/response body budgets and upload deadline |
-| `diagnostics` | Optional trusted OTLP Logs/Traces destination and bounded private-body policy; see [Failure diagnostics](#failure-diagnostics) |
+| `diagnostics` | Optional local JSONL destination, timeline mode and private-body policy; see [Failure diagnostics](#failure-diagnostics) |
 
 Paths inside `gateway.json` resolve relative to `gateway.json`, not the process working directory. Policy groups omit to defaults and reject `null`, except `delivery.delta_coalescing: null` disables batching; `auth_file`, `models_file` and `accounts_file` reject `null`; `credentials_dir`, `proxy`, `delivery.ffmpeg` and `diagnostics` accept `null`.
 
@@ -141,8 +140,9 @@ Diagnostics are opt-in via `diagnostics`:
 ```json
 {
   "diagnostics": {
-    "endpoint": "http://127.0.0.1:4318",
+    "log_file": "diagnostics/events.jsonl",
     "level": "info",
+    "timeline": false,
     "private_bodies": false,
     "body_bytes": 16384
   }
@@ -151,12 +151,13 @@ Diagnostics are opt-in via `diagnostics`:
 
 | Field | Contract |
 |---|---|
-| `endpoint` | HTTP/HTTPS OTLP base URL with host (no userinfo/query/fragment). Appends `/v1/logs` and `/v1/traces` |
-| `level` | `error`, `warn`, `info` (default) or `debug`; filters logs independently of traces |
+| `log_file` | Required regular file, absolute or relative to `gateway.json`. The private parent directory must already exist. |
+| `level` | `error`, `warn`, `info` (default) or `debug`. `info` includes request summaries and one-shot milestones. |
+| `timeline` | Default `false`. `true` adds completed spans and records milestones even at `warn`/`error`. |
 | `private_bodies` | Default `false`; explicit opt-in for [Private failure context](#private-failure-context) |
 | `body_bytes` | Shared retained-body allowance in bytes; default `16384`, accepted `1024–65536` |
 
-Export disables proxy inheritance and redirects, and rejects ambient `OTEL_EXPORTER_OTLP*_HEADERS`. Two SDK queues hold up to 2,048 signals each (100 ms flush, batches of 4 logs or 128 spans, 2 s HTTP timeout, 1 MiB request bound, 5 s shared shutdown budget). Use [Deployment](deployment.md#diagnostics-receivers) for loopback collector and development backend instructions, and [Observability](../architecture/runtime-and-routing.md#observability) for field/span semantics. Key log/trace filters: `request_id`, `agent_id`, `operation`, `provider`, `account`, `model`, `upstream_model`, `attempt`, `stage`, `error.type`, `retry.planned`, `http.response.status_code`, `gateway.error.status_code`, `morphiecore.response.outcome`, `conversion.boundary`, `decode.operation`, `source.last_event.{type,ordinal,sequence}`, and `handling.error.type`. Set `MORPHIECORE_REVISION` at build time to populate `morphiecore.build.revision`.
+Omit `diagnostics` or set it to `null` to disable it. Validation and explanation do not create the file or expose its path. See [Deployment](deployment.md#local-diagnostics) for manual file management and querying, and [Observability](../architecture/runtime-and-routing.md#observability) for field semantics.
 
 ### Model configuration
 

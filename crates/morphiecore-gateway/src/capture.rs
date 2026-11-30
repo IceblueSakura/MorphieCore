@@ -1,14 +1,10 @@
-//! Opt-in bounded private context. Nothing is persisted by the application.
+//! Opt-in bounded private context. Only sanitized failure context reaches the local sink.
 mod redaction;
 #[cfg(test)]
 mod tests;
+use super::diagnostics::{Fields, Link};
 use axum::body::{Body, Bytes};
 use futures_util::Stream;
-use opentelemetry::{
-    Key,
-    logs::{AnyValue, Severity},
-    trace::{SpanContext, TraceContextExt},
-};
 use redaction::sanitize;
 use serde_json::Value;
 use std::{
@@ -17,6 +13,7 @@ use std::{
     sync::{Arc, Mutex},
     task::{Context, Poll},
 };
+use tracing::Level;
 
 #[derive(Clone, Copy)]
 pub(super) enum Boundary {
@@ -67,12 +64,11 @@ struct Slot {
     eof: bool,
     omission: Option<&'static str>,
 }
-type Attributes = Vec<(Key, AnyValue)>;
 struct Followup {
     sink: super::diagnostics::Sink,
-    trace: SpanContext,
-    attributes: Attributes,
-    severity: Severity,
+    trace: Link,
+    attributes: Fields,
+    severity: Level,
 }
 #[derive(Default)]
 struct Captured {
@@ -98,18 +94,18 @@ impl Exchange {
     pub(super) fn followup(
         &self,
         sink: super::diagnostics::Sink,
-        trace: SpanContext,
-        mut attributes: Attributes,
-        severity: Severity,
+        trace: Link,
+        mut attributes: Fields,
+        severity: Level,
     ) {
         // Client output belongs to the request, not necessarily the failed send.
         attributes.retain(|(key, _)| {
             !matches!(
-                key.as_str(),
+                *key,
                 "attempt" | "provider" | "account" | "upstream_model" | "stage"
             )
         });
-        attributes.push(("stage".into(), AnyValue::from("client_response")));
+        attributes.push(("stage", Value::from("client_response")));
         self.0
             .context
             .lock()
@@ -121,7 +117,7 @@ impl Exchange {
             severity,
         });
     }
-    pub(super) fn context(&self) -> Vec<(&'static str, AnyValue)> {
+    pub(super) fn context(&self) -> Value {
         let context = self.0.context.lock().expect("private diagnostic context");
         [
             Boundary::ClientRequest,
@@ -135,6 +131,9 @@ impl Exchange {
                 slot_body(&context.slots[boundary.index()]),
             )
         })
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect::<serde_json::Map<_, _>>()
         .into()
     }
     fn client_finished(&self) {
@@ -143,13 +142,12 @@ impl Exchange {
             (context.followup.take(), slot_body(&context.slots[3]))
         };
         if let Some(followup) = followup {
-            let context = opentelemetry::Context::new().with_remote_span_context(followup.trace);
-            let _context = context.attach();
             followup.sink.emit(
                 "gateway.failure.response",
                 followup.severity,
+                followup.trace,
                 followup.attributes,
-                [("client_response", body)].into_iter().collect(),
+                serde_json::json!({"client_response":body}),
             );
         }
     }
@@ -448,11 +446,11 @@ pub(super) fn observe(body: Body, capture: BodyCapture) -> Body {
     })
 }
 
-fn slot_body(slot: &Slot) -> AnyValue {
+fn slot_body(slot: &Slot) -> Value {
     [
         (
             "snippet",
-            AnyValue::from(
+            Value::from(
                 slot.units
                     .iter()
                     .map(String::as_str)
@@ -462,15 +460,17 @@ fn slot_body(slot: &Slot) -> AnyValue {
         ),
         (
             "observed_bytes",
-            AnyValue::from(slot.observed.min(i64::MAX as u64) as i64),
+            Value::from(slot.observed.min(i64::MAX as u64) as i64),
         ),
-        ("retained_bytes", AnyValue::from(slot.retained as i64)),
-        ("truncated", AnyValue::from(slot.truncated)),
-        ("incomplete", AnyValue::from(slot.incomplete)),
-        ("redacted", AnyValue::from(slot.redacted)),
-        ("eof", AnyValue::from(slot.eof)),
-        ("omission", AnyValue::from(slot.omission.unwrap_or("none"))),
+        ("retained_bytes", Value::from(slot.retained as i64)),
+        ("truncated", Value::from(slot.truncated)),
+        ("incomplete", Value::from(slot.incomplete)),
+        ("redacted", Value::from(slot.redacted)),
+        ("eof", Value::from(slot.eof)),
+        ("omission", Value::from(slot.omission.unwrap_or("none"))),
     ]
     .into_iter()
-    .collect()
+    .map(|(key, value)| (key.to_owned(), value))
+    .collect::<serde_json::Map<_, _>>()
+    .into()
 }

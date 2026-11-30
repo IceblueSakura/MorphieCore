@@ -1,22 +1,17 @@
 //! Execution attribution and standard span milestones, independent of optional export.
+mod local;
 pub(super) mod request;
-mod telemetry;
 pub(crate) mod upstream;
 use crate::execution::AttemptError;
-use opentelemetry::logs::{AnyValue, Severity};
-use opentelemetry::{
-    KeyValue,
-    trace::{SpanContext, Status, TraceContextExt},
-};
+pub(crate) use local::Sink;
+pub use local::{DiagnosticsConfig, LogLevel};
+pub(super) use local::{Fields, Link};
+use serde_json::{Value, json};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-pub(super) use telemetry::Sink;
-pub use telemetry::{DiagnosticsConfig, LogLevel};
-use tracing::Span;
-use tracing_opentelemetry::OpenTelemetrySpanExt;
-type Attributes = Vec<(opentelemetry::Key, AnyValue)>;
+use tracing::{Level, Span};
 
 #[derive(Clone, Default)]
 pub(super) struct Emitted(Arc<AtomicBool>);
@@ -66,11 +61,10 @@ pub(super) enum Outcome {
     Complete,
 }
 struct Request {
-    request_id: Option<String>,
-    agent_id: Option<String>,
+    request_id: Option<Arc<str>>,
+    agent_id: Option<Arc<str>>,
     operation: &'static str,
     public_model: Option<String>,
-    request_context: SpanContext,
 }
 #[derive(Default)]
 struct Attempt {
@@ -80,6 +74,7 @@ struct Attempt {
     stage: Stage,
     status: Option<u16>,
     span: Option<Span>,
+    link: Link,
     first_content: bool,
     terminal_validated: bool,
     finish_validated: bool,
@@ -100,6 +95,7 @@ pub(super) struct Trace {
     sink: Option<Sink>,
     outcome: Outcome,
     operation_span: Span,
+    operation_link: Link,
     emitted: Option<Emitted>,
     sends: i64,
     request: Request,
@@ -113,11 +109,11 @@ impl Trace {
             request
                 .extensions()
                 .get::<super::ingress::correlation::RequestId>()
-                .map(|id| id.0.to_string()),
+                .map(|id| id.0.clone()),
             request
                 .extensions()
                 .get::<super::ingress::auth::AuthenticatedAgent>()
-                .map(|agent| agent.agent_id.to_string()),
+                .map(|agent| agent.agent_id.clone()),
         );
         trace.capture = request
             .extensions()
@@ -131,19 +127,19 @@ impl Trace {
         trace.request.operation = operation(request.uri().path());
         trace
             .operation_span
-            .set_attribute("morphiecore.operation", trace.request.operation);
+            .record("morphiecore.operation", trace.request.operation);
         trace
     }
     pub(super) fn embedded_decision(runtime: &crate::Runtime) -> Self {
         let mut trace = Self::build(
             runtime.diagnostics.as_ref(),
-            runtime.request_ids.next().map(|id| id.0.to_string()),
+            runtime.request_ids.next().map(|id| id.0.clone()),
             None,
         );
         trace.request.operation = "decision";
         trace
             .operation_span
-            .set_attribute("morphiecore.operation", "decision");
+            .record("morphiecore.operation", "decision");
         trace
     }
     #[cfg(test)]
@@ -153,7 +149,7 @@ impl Trace {
             super::ingress::correlation::RequestIds::new()
                 .unwrap()
                 .next()
-                .map(|id| id.0.to_string()),
+                .map(|id| id.0.clone()),
             None,
         )
     }
@@ -161,15 +157,17 @@ impl Trace {
     pub(super) fn generation_trace(sink: Option<&Sink>) -> Self {
         Self::new(sink)
     }
-    fn build(sink: Option<&Sink>, request_id: Option<String>, agent_id: Option<String>) -> Self {
-        let request_context = opentelemetry::Context::current()
-            .span()
-            .span_context()
-            .clone();
+    fn build(
+        sink: Option<&Sink>,
+        request_id: Option<Arc<str>>,
+        agent_id: Option<Arc<str>>,
+    ) -> Self {
         let operation_span = sink.map_or_else(Span::none, |sink| {
             tracing::dispatcher::with_default(&sink.dispatch(), || {
                 tracing::info_span!(target: "morphiecore.operation", "gateway.operation",
-                    otel.kind = "internal")
+                    request_id = request_id.as_deref(), "morphiecore.operation" = tracing::field::Empty,
+                    "morphiecore.model" = tracing::field::Empty, "morphiecore.outcome" = tracing::field::Empty,
+                    "morphiecore.send_attempts" = tracing::field::Empty, "error.type" = tracing::field::Empty)
             })
         });
         Self {
@@ -178,6 +176,7 @@ impl Trace {
             capture: None,
             capture_attempt: 0,
             sink: sink.cloned(),
+            operation_link: Sink::link(&operation_span),
             operation_span,
             outcome: Outcome::Interrupted,
             emitted: None,
@@ -187,7 +186,6 @@ impl Trace {
                 agent_id,
                 operation: "other",
                 public_model: None,
-                request_context,
             },
             attempt: Attempt::default(),
             handoff: Handoff::default(),
@@ -204,14 +202,14 @@ impl Trace {
     ) {
         let mut trace = Self::build(
             Some(sink),
-            request_id.map(|id| id.0.to_string()),
-            Some(agent.agent_id.to_string()),
+            request_id.map(|id| id.0.clone()),
+            Some(agent.agent_id.clone()),
         );
         trace.capture = capture;
         trace.request.operation = operation;
         trace
             .operation_span
-            .set_attribute("morphiecore.operation", operation);
+            .record("morphiecore.operation", operation);
         trace.attempt.stage = Stage::HttpResponse;
         trace.report.request_failure(code, status);
     }
@@ -221,14 +219,25 @@ impl Trace {
             capture.begin(ordinal);
         }
         self.capture_attempt = ordinal;
+        let span = self.sink.as_ref().map(|sink| {
+            tracing::dispatcher::with_default(&sink.dispatch(), || {
+                tracing::info_span!(
+                    target: "morphiecore.operation", parent: &self.operation_span, "gateway.attempt",
+                    "morphiecore.attempt" = ordinal as i64,
+                    "morphiecore.provider" = tracing::field::Empty,
+                    "morphiecore.account" = tracing::field::Empty,
+                    "morphiecore.upstream_model" = tracing::field::Empty,
+                    "morphiecore.outcome" = tracing::field::Empty,
+                    "morphiecore.retry.planned" = tracing::field::Empty,
+                    "http.response.status_code" = tracing::field::Empty,
+                    "error.type" = tracing::field::Empty
+                )
+            })
+        });
         self.attempt = Attempt {
             stage: Stage::Prepare,
-            span: Some(self.sink.as_ref().map_or_else(Span::none, |sink| {
-                tracing::dispatcher::with_default(&sink.dispatch(), || {
-                    tracing::info_span!(target: "morphiecore.operation", parent: &self.operation_span,
-                        "gateway.attempt", otel.kind = "internal", morphiecore.attempt = ordinal as i64)
-                })
-            })),
+            link: span.as_ref().map(Sink::link).unwrap_or_default(),
+            span,
             ..Default::default()
         };
     }
@@ -239,11 +248,12 @@ impl Trace {
         let failure = self
             .failure_code()
             .or(fallback.filter(|code| *code != "interrupted"));
-        let outcome = if !self.cancelled_only() && failure.is_some() {
+        let cancelled = self.cancelled_only();
+        let outcome = if !cancelled && failure.is_some() {
             "failed"
         } else if matches!(self.outcome, Outcome::Shutdown) {
             "shutdown"
-        } else if self.cancelled_only() {
+        } else if cancelled {
             "cancelled"
         } else if fallback == Some("interrupted") {
             "interrupted"
@@ -251,32 +261,61 @@ impl Trace {
             "complete"
         };
         if let Some(code) = failure
-            && !self.cancelled_only()
+            && !cancelled
         {
-            self.current_span().set_status(Status::error(code));
-            self.current_span().set_attribute("error.type", code);
+            self.current_span().record("error.type", code);
             self.emit_failure(code, retry);
         }
         let span = self.attempt.span.take().expect("active attempt");
-        span.set_attribute("morphiecore.outcome", outcome);
-        span.set_attribute("morphiecore.retry.planned", retry);
-        self.close_span(span);
+        span.record("morphiecore.outcome", outcome);
+        span.record("morphiecore.retry.planned", retry);
+        if let Some(sink) = &self.sink
+            && sink.milestones_enabled()
+        {
+            let mut fields = self.attributes();
+            fields.extend([
+                ("outcome", Value::from(outcome)),
+                ("retry.planned", Value::from(retry)),
+            ]);
+            sink.milestone("gateway.attempt.finished", self.attempt.link, fields);
+        }
+        local::close_span(span);
     }
     fn current_span(&self) -> &Span {
         self.attempt.span.as_ref().unwrap_or(&self.operation_span)
     }
-    fn in_scope<T>(&self, action: impl FnOnce() -> T) -> T {
-        match &self.sink {
-            Some(sink) => tracing::dispatcher::with_default(&sink.dispatch(), || {
-                self.current_span().in_scope(action)
-            }),
-            None => action(),
+    fn current_link(&self) -> Link {
+        if self.attempt.span.is_some() {
+            self.attempt.link
+        } else {
+            self.operation_link
         }
     }
-    fn close_span(&self, span: Span) {
-        match &self.sink {
-            Some(sink) => tracing::dispatcher::with_default(&sink.dispatch(), || drop(span)),
-            None => drop(span),
+    fn milestone(&self, name: &'static str) {
+        if let Some(sink) = &self.sink
+            && sink.milestones_enabled()
+        {
+            let mut fields = Vec::new();
+            if self.capture_attempt != 0 {
+                fields.push(("attempt", Value::from(self.capture_attempt)));
+            }
+            if let Some(id) = &self.request.request_id {
+                fields.push(("request_id", Value::from(id.as_ref())));
+            }
+            sink.milestone(name, self.current_link(), fields);
+        }
+    }
+    fn operation_event(&self, name: &'static str, fields: impl FnOnce() -> Fields) {
+        if let Some(sink) = &self.sink
+            && sink.enabled(Level::INFO)
+        {
+            let mut fields = fields();
+            if let Some(id) = &self.request.request_id
+                && !fields.iter().any(|(key, _)| *key == "request_id")
+            {
+                fields.push(("request_id", Value::from(id.as_ref())));
+            }
+            sink.emit(name, Level::INFO, self.operation_link, fields, Value::Null);
         }
     }
     fn cancelled_only(&self) -> bool {
@@ -300,36 +339,35 @@ impl Trace {
         self.request.agent_id.as_deref()
     }
     pub(super) fn executor(&mut self, provider: &str) {
+        if self.sink.is_none() {
+            return;
+        }
         self.attempt.provider = Some(provider.to_owned());
-        self.current_span()
-            .set_attribute("morphiecore.provider", provider.to_owned());
+        self.current_span().record("morphiecore.provider", provider);
     }
     pub(super) fn named_account(&mut self, account: Option<&str>) {
-        self.attempt.account = account.map(str::to_owned);
+        self.attempt.account = self.sink.as_ref().and(account).map(str::to_owned);
         if let Some(account) = account {
-            self.current_span()
-                .set_attribute("morphiecore.account", account.to_owned());
+            self.current_span().record("morphiecore.account", account);
         }
     }
     pub(super) fn models(&mut self, public: &str, upstream: &str) {
-        self.request.public_model = Some(public.to_owned());
-        self.attempt.upstream_model = Some(upstream.to_owned());
-        self.operation_span
-            .set_attribute("morphiecore.model", public.to_owned());
+        self.request.public_model = self.sink.as_ref().map(|_| public.to_owned());
+        self.attempt.upstream_model = self.sink.as_ref().map(|_| upstream.to_owned());
+        self.operation_span.record("morphiecore.model", public);
         self.current_span()
-            .set_attribute("morphiecore.upstream_model", upstream.to_owned());
+            .record("morphiecore.upstream_model", upstream);
     }
     pub(super) fn generation(&mut self, public: &str, client: crate::protocol::ClientProtocol) {
-        self.request.public_model = Some(public.to_owned());
+        self.request.public_model = self.sink.as_ref().map(|_| public.to_owned());
         self.request.operation = match client {
             crate::protocol::ClientProtocol::Chat => "chat",
             crate::protocol::ClientProtocol::Responses => "responses",
             crate::protocol::ClientProtocol::Messages => "messages",
         };
         self.operation_span
-            .set_attribute("morphiecore.operation", self.request.operation);
-        self.operation_span
-            .set_attribute("morphiecore.model", public.to_owned());
+            .record("morphiecore.operation", self.request.operation);
+        self.operation_span.record("morphiecore.model", public);
     }
     pub(super) fn planning_failure(&mut self, cause: &crate::execution::plan::PlanError) {
         use crate::execution::plan::{PlanError, RejectionReason};
@@ -347,13 +385,12 @@ impl Trace {
                     &AttemptError::Conversion(failure.as_ref().clone()),
                 );
             }
-            self.operation_span.add_event(
-                "gateway.candidate.rejected",
+            self.operation_event("gateway.candidate.rejected", || {
                 vec![
-                    KeyValue::new("morphiecore.rejection.index", index as i64),
-                    KeyValue::new("error.type", reason.code()),
-                ],
-            );
+                    ("morphiecore.rejection.index", Value::from(index)),
+                    ("error.type", Value::from(reason.code())),
+                ]
+            });
         }
     }
     pub(super) fn stage(&mut self, stage: Stage) {
@@ -366,33 +403,28 @@ impl Trace {
     pub(super) fn head(&mut self, status: u16) {
         self.attempt.status = Some(status);
         self.current_span()
-            .set_attribute("http.response.status_code", status as i64);
-        self.current_span()
-            .add_event("gateway.upstream.headers", vec![]);
+            .record("http.response.status_code", status as i64);
+        self.milestone("gateway.upstream.headers");
     }
     pub(super) fn sent(&mut self) {
         self.sends = self.sends.saturating_add(1);
-        self.current_span()
-            .add_event("gateway.upstream.sent", vec![]);
+        self.milestone("gateway.upstream.sent");
     }
     pub(super) fn terminal_validated(&mut self) {
         if !self.attempt.terminal_validated {
             self.attempt.terminal_validated = true;
-            self.current_span()
-                .add_event("gateway.upstream.terminal", vec![]);
+            self.milestone("gateway.upstream.terminal");
         }
     }
     pub(super) fn projected_content(&mut self, ready: bool) {
         if ready && !self.attempt.first_content {
             self.attempt.first_content = true;
-            self.current_span()
-                .add_event("gateway.client.first_projected_content", vec![]);
+            self.milestone("gateway.client.first_projected_content");
         }
     }
     pub(super) fn finish_validated(&mut self) {
         self.attempt.finish_validated = true;
-        self.current_span()
-            .add_event("gateway.upstream.eof", vec![]);
+        self.milestone("gateway.upstream.eof");
     }
     pub(super) fn response_outcome(&mut self, outcome: crate::semantic::task::generation::Outcome) {
         use crate::semantic::task::generation::Outcome;
@@ -406,20 +438,17 @@ impl Trace {
     pub(super) fn publishing(&mut self) {
         if !self.handoff.published {
             self.handoff.published = true;
-            self.current_span()
-                .add_event("gateway.client.published", vec![]);
+            self.milestone("gateway.client.published");
         }
     }
     pub(super) fn handoff(&mut self, final_frame: bool) {
         if !self.handoff.first_handoff {
             self.handoff.first_handoff = true;
-            self.current_span()
-                .add_event("gateway.client.first_handoff", vec![]);
+            self.milestone("gateway.client.first_handoff");
         }
         if final_frame {
             self.handoff.final_handoff = true;
-            self.current_span()
-                .add_event("gateway.client.final_handoff", vec![]);
+            self.milestone("gateway.client.final_handoff");
         }
     }
     pub(super) fn decode_failure(
@@ -452,25 +481,22 @@ impl Trace {
     ) {
         self.report.failure(Some(boundary), error);
     }
-    fn attributes(&self) -> Attributes {
+    fn attributes(&self) -> Fields {
         let mut attributes = vec![
-            ("operation".into(), AnyValue::from(self.request.operation)),
-            ("send_attempts".into(), AnyValue::from(self.sends)),
+            ("operation", Value::from(self.request.operation)),
+            ("send_attempts", Value::from(self.sends)),
             (
-                "upstream.terminal_validated".into(),
-                AnyValue::from(self.attempt.terminal_validated),
+                "upstream.terminal_validated",
+                Value::from(self.attempt.terminal_validated),
             ),
             (
-                "upstream.finish_validated".into(),
-                AnyValue::from(self.attempt.finish_validated),
+                "upstream.finish_validated",
+                Value::from(self.attempt.finish_validated),
             ),
+            ("client.published", Value::from(self.handoff.published)),
             (
-                "client.published".into(),
-                AnyValue::from(self.handoff.published),
-            ),
-            (
-                "client.handoff_complete".into(),
-                AnyValue::from(self.handoff.final_handoff),
+                "client.handoff_complete",
+                Value::from(self.handoff.final_handoff),
             ),
         ];
         for (name, value) in [
@@ -482,29 +508,20 @@ impl Trace {
             ("upstream_model", self.attempt.upstream_model.as_deref()),
         ] {
             if let Some(value) = value {
-                attributes.push((name.into(), AnyValue::from(value.to_owned())));
+                attributes.push((name, Value::from(value)));
             }
         }
         if self.capture_attempt > 0 {
-            attributes.push((
-                "attempt".into(),
-                AnyValue::from(self.capture_attempt as i64),
-            ));
+            attributes.push(("attempt", Value::from(self.capture_attempt as i64)));
         }
         if let Some(outcome) = self.attempt.response_outcome {
-            attributes.push(("response.outcome".into(), AnyValue::from(outcome)));
+            attributes.push(("response.outcome", Value::from(outcome)));
         }
         if let Some(status) = self.attempt.status {
-            attributes.push((
-                "http.response.status_code".into(),
-                AnyValue::from(status as i64),
-            ));
+            attributes.push(("http.response.status_code", Value::from(status as i64)));
         }
         if let Some((_, status)) = self.report.request_error() {
-            attributes.push((
-                "gateway.error.status_code".into(),
-                AnyValue::from(status as i64),
-            ));
+            attributes.push(("gateway.error.status_code", Value::from(status as i64)));
         }
         attributes
     }
@@ -543,9 +560,9 @@ impl Trace {
             .or(self.attempt.status)
             .or(self.report.request_error().map(|(_, s)| s));
         let severity = if retry || status.is_some_and(|s| (400..500).contains(&s)) {
-            Severity::Warn
+            Level::WARN
         } else {
-            Severity::Error
+            Level::ERROR
         };
         if !sink.enabled(severity) {
             return;
@@ -555,15 +572,15 @@ impl Trace {
         }
         let mut attributes = self.attributes();
         attributes.extend([
-            ("error.type".into(), AnyValue::from(code)),
-            ("stage".into(), AnyValue::from(<&'static str>::from(stage))),
-            ("retry.planned".into(), AnyValue::from(retry)),
+            ("error.type", Value::from(code)),
+            ("stage", Value::from(<&'static str>::from(stage))),
+            ("retry.planned", Value::from(retry)),
         ]);
         if let Some(failure) = cause {
             if let Some(boundary) = failure.boundary {
                 attributes.push((
-                    "conversion.boundary".into(),
-                    AnyValue::from(
+                    "conversion.boundary",
+                    Value::from(
                         serde_json::to_value(boundary)
                             .expect("closed boundary")
                             .as_str()
@@ -579,60 +596,44 @@ impl Trace {
                 },
             )) = failure.cause.codec()
             {
+                attributes.push(("tool.declaration_index", Value::from(*declaration as i64)));
                 attributes.push((
-                    "tool.declaration_index".into(),
-                    AnyValue::from(*declaration as i64),
-                ));
-                attributes.push((
-                    "tool.constraint".into(),
-                    AnyValue::from(<&'static str>::from(*constraint)),
+                    "tool.constraint",
+                    Value::from(<&'static str>::from(*constraint)),
                 ));
             }
         }
         if let Some(failure) = &attempt.handling_failure {
-            attributes.push((
-                "handling.error.type".into(),
-                AnyValue::from(failure.cause.code()),
-            ));
+            attributes.push(("handling.error.type", Value::from(failure.cause.code())));
         }
         if let Some(context) = decode {
-            attributes.push(("decode.operation".into(), AnyValue::from(context.operation)));
+            attributes.push(("decode.operation", Value::from(context.operation)));
             if let Some(event) = context.last_event {
-                attributes.push(("source.last_event.type".into(), AnyValue::from(event.kind)));
+                attributes.push(("source.last_event.type", Value::from(event.kind)));
                 attributes.push((
-                    "source.last_event.ordinal".into(),
-                    AnyValue::from(event.ordinal as i64),
+                    "source.last_event.ordinal",
+                    Value::from(event.ordinal as i64),
                 ));
                 if let Some(sequence) = event.sequence.and_then(|s| i64::try_from(s).ok()) {
-                    attributes.push((
-                        "source.last_event.sequence".into(),
-                        AnyValue::from(sequence),
-                    ));
+                    attributes.push(("source.last_event.sequence", Value::from(sequence)));
                 }
             }
         }
-        let mut body = vec![("message", AnyValue::from(code))];
-        if let Some(capture) = &self.capture {
-            body.extend(capture.context());
-            let context = if self.request.request_context.is_valid() {
-                self.request.request_context.clone()
-            } else {
-                self.operation_span.context().span().span_context().clone()
-            };
-            capture.followup(sink.clone(), context, attributes.clone(), severity);
-        }
-        self.in_scope(|| {
-            sink.emit(
-                "gateway.failure",
-                severity,
-                attributes,
-                body.into_iter().collect(),
-            )
-        });
+        let link = self.current_link();
+        let body = if let Some(capture) = &self.capture {
+            capture.followup(sink.clone(), link.root(), attributes.clone(), severity);
+            capture.context()
+        } else {
+            Value::Null
+        };
+        sink.emit("gateway.failure", severity, link, attributes, body);
     }
 }
 impl Drop for Trace {
     fn drop(&mut self) {
+        if self.sink.is_none() {
+            return;
+        }
         self.end_candidate(Some("interrupted"), false);
         if !self.attempt.failure_logged
             && !self.cancelled_only()
@@ -662,38 +663,47 @@ impl Drop for Trace {
                 Outcome::Shutdown => "shutdown",
             }
         };
+        self.operation_span.record("morphiecore.outcome", outcome);
         self.operation_span
-            .set_attribute("morphiecore.operation", self.request.operation);
-        self.operation_span
-            .set_attribute("morphiecore.outcome", outcome);
-        self.operation_span
-            .set_attribute("morphiecore.send_attempts", self.sends);
+            .record("morphiecore.send_attempts", self.sends);
         if matches!(outcome, "failed" | "timeout") {
-            self.operation_span.set_status(Status::error(
-                self.failure_code()
-                    .or(self.report.request_error().map(|(code, _)| code))
-                    .unwrap_or("gateway.request_failed"),
-            ));
+            let code = self
+                .failure_code()
+                .or(self.report.request_error().map(|(code, _)| code))
+                .unwrap_or("gateway.request_failed");
+            self.operation_span.record("error.type", code);
         }
-        self.in_scope(|| {
-            tracing::info!(name: "gateway.operation.finished", target: "morphiecore.operation",
-                {
-                    morphiecore.operation = self.request.operation,
-                    morphiecore.outcome = outcome,
-                    morphiecore.model = self.request.public_model.as_deref(),
-                    morphiecore.send_attempts = self.sends,
-                    morphiecore.response.outcome = self.attempt.response_outcome,
-                    morphiecore.upstream.terminal_validated = self.attempt.terminal_validated,
-                    morphiecore.upstream.finish_validated = self.attempt.finish_validated,
-                    morphiecore.client.published = self.handoff.published,
-                    morphiecore.client.handoff_complete = self.handoff.final_handoff
-                },
-                "operation ended"
-            );
+        self.operation_event("gateway.operation.finished", || {
+            let mut fields = vec![
+                ("morphiecore.operation", json!(self.request.operation)),
+                ("morphiecore.outcome", json!(outcome)),
+                ("morphiecore.send_attempts", json!(self.sends)),
+                (
+                    "morphiecore.upstream.terminal_validated",
+                    json!(self.attempt.terminal_validated),
+                ),
+                (
+                    "morphiecore.upstream.finish_validated",
+                    json!(self.attempt.finish_validated),
+                ),
+                (
+                    "morphiecore.client.published",
+                    json!(self.handoff.published),
+                ),
+                (
+                    "morphiecore.client.handoff_complete",
+                    json!(self.handoff.final_handoff),
+                ),
+            ];
+            if let Some(model) = &self.request.public_model {
+                fields.push(("morphiecore.model", json!(model)));
+            }
+            if let Some(outcome) = self.attempt.response_outcome {
+                fields.push(("morphiecore.response.outcome", json!(outcome)));
+            }
+            fields
         });
-        // Close before releasing the sink, including direct/embedded callers.
-        let span = std::mem::replace(&mut self.operation_span, Span::none());
-        self.close_span(span);
+        local::close_span(std::mem::replace(&mut self.operation_span, Span::none()));
     }
 }
 #[cfg(test)]

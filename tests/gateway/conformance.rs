@@ -75,21 +75,15 @@ async fn send(
 }
 
 fn disposition(
-    exporter: &opentelemetry_sdk::logs::InMemoryLogExporter,
+    exporter: &morphiecore_test_support::diagnostics::Records,
     status: u16,
     failed: bool,
 ) -> String {
-    use opentelemetry::logs::AnyValue;
-    for log in exporter.get_emitted_logs().unwrap() {
-        if log.record.event_name() != Some("gateway.failure") {
+    for log in exporter.logs() {
+        if log["name"] != "gateway.failure" {
             continue;
         }
-        if let Some((_, AnyValue::String(code))) = log
-            .record
-            .attributes_iter()
-            .find(|(key, _)| key.as_str() == "error.type")
-        {
-            let code = code.as_str();
+        if let Some(code) = log["attributes"]["error.type"].as_str() {
             return if code.starts_with("admission.") {
                 format!("planning:{}", serde_json::to_string(&[code]).unwrap())
             } else {

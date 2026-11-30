@@ -446,7 +446,7 @@ async fn renewal_timeout_is_bounded_and_never_retried() {
         },
     )
     .await;
-    let (sink, exporter, spans) = crate::diagnostics::Sink::memory_signals(crate::LogLevel::Warn);
+    let (sink, exporter) = crate::diagnostics::Sink::memory_at(crate::LogLevel::Warn);
     let state = Arc::get_mut(&mut gate.state).unwrap();
     state.diagnostics = Some(sink);
     state.oauth_accounts[0].name = Some("configured-account".into());
@@ -459,39 +459,26 @@ async fn renewal_timeout_is_bounded_and_never_retried() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     tokio::time::advance(gate.state.limits.oauth_renewal_timeout).await;
     poll_maintenance(&mut maintenance).await;
-    let logs = exporter.get_emitted_logs().unwrap();
+    let logs = exporter.logs();
     assert_eq!(logs.len(), 1);
-    let context = logs[0].record.trace_context().unwrap();
-    let spans = spans.get_finished_spans().unwrap();
+    let context = &logs[0];
+    let spans = exporter.spans();
     let renewal = spans
         .iter()
         .find(|span| {
-            span.name == "gateway.credential.renewal"
-                && span.span_context.span_id() == context.span_id
+            span["name"] == "gateway.credential.renewal" && span["span_id"] == context["span_id"]
         })
         .expect("failure must identify its renewal");
-    assert_eq!(context.trace_id, renewal.span_context.trace_id());
-    assert!(renewal.attributes.contains(&opentelemetry::KeyValue::new(
-        "morphiecore.outcome",
-        "timeout"
-    )));
+    assert_eq!(context["trace_id"], renewal["trace_id"]);
+    assert!(renewal["attributes"]["morphiecore.outcome"] == "timeout");
     let prepare = spans
         .iter()
-        .find(|span| span.name == "credential.storage")
+        .find(|span| span["name"] == "credential.storage")
         .unwrap();
-    assert_eq!(prepare.parent_span_id, context.span_id);
-    assert_eq!(prepare.span_context.trace_id(), context.trace_id);
-    assert_eq!(
-        logs[0].record.severity_number(),
-        Some(opentelemetry::logs::Severity::Warn)
-    );
-    assert!(
-        logs[0]
-            .record
-            .attributes_iter()
-            .any(|(key, value)| key.as_str() == "account"
-                && *value == opentelemetry::logs::AnyValue::from("configured-account"))
-    );
+    assert_eq!(prepare["parent_span_id"], context["span_id"]);
+    assert_eq!(prepare["trace_id"], context["trace_id"]);
+    assert_eq!(logs[0]["level"], "WARN");
+    assert_eq!(logs[0]["attributes"]["account"], "configured-account");
     assert_eq!(
         manager.list(None).unwrap()[0].state,
         AccountState::NeedsReauthorization
@@ -514,7 +501,7 @@ fn graceful_shutdown_drains_queued_rotated_material_before_returning() {
         let (_dir, mut gate, manager, _, entered, release) = setup(true, Limits::default()).await;
         let access = manager.bind_access("synthetic", "one").unwrap();
         let before = access.material_revision().unwrap();
-        let (sink, _, spans) = crate::diagnostics::Sink::memory_signals(crate::LogLevel::Warn);
+        let (sink, exporter) = crate::diagnostics::Sink::memory_at(crate::LogLevel::Info);
         Arc::get_mut(&mut gate.state).unwrap().diagnostics = Some(sink);
         let owner = gate.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -547,40 +534,33 @@ fn graceful_shutdown_drains_queued_rotated_material_before_returning() {
         server.await.unwrap();
         assert_eq!(manager.list(None).unwrap()[0].state, AccountState::Active);
         assert!(access.material_revision().unwrap() > before);
-        let spans = spans.get_finished_spans().unwrap();
+        let spans = exporter.spans();
         let renewal = spans
             .iter()
-            .find(|span| span.name == "gateway.credential.renewal")
+            .find(|span| span["name"] == "gateway.credential.renewal")
             .unwrap();
         let commit = spans
             .iter()
             .find(|span| {
-                span.name == "credential.storage"
-                    && span.attributes.contains(&opentelemetry::KeyValue::new(
-                        "morphiecore.storage.phase",
-                        "commit",
-                    ))
+                span["name"] == "credential.storage"
+                    && span["attributes"]["morphiecore.storage.phase"] == "commit"
             })
             .expect("durable commit outlives the listener caller");
-        assert_eq!(commit.parent_span_id, renewal.span_context.span_id());
-        assert_eq!(
-            commit.span_context.trace_id(),
-            renewal.span_context.trace_id()
-        );
-        assert!(commit.attributes.contains(&opentelemetry::KeyValue::new(
-            "morphiecore.storage.published",
-            true
-        )));
-        assert!(renewal.attributes.contains(&opentelemetry::KeyValue::new(
-            "morphiecore.outcome",
-            "cancelled"
-        )));
-        let caller = renewal
-            .events
+        assert_eq!(commit["parent_span_id"], renewal["span_id"]);
+        assert_eq!(commit["trace_id"], renewal["trace_id"]);
+        assert!(commit["attributes"]["morphiecore.storage.published"] == true);
+        assert!(renewal["attributes"]["morphiecore.outcome"] == "cancelled");
+        let logs = exporter.logs();
+        let caller = logs
             .iter()
-            .find(|event| event.name == "gateway.credential.caller_finished")
+            .find(|event| event["name"] == "gateway.credential.caller_finished")
             .unwrap();
-        assert!(commit.start_time <= caller.timestamp && caller.timestamp <= commit.end_time);
+        let (start, duration) = (
+            commit["time_us"].as_u64().unwrap(),
+            commit["duration_us"].as_u64().unwrap(),
+        );
+        let done = caller["time_us"].as_u64().unwrap();
+        assert!(start <= done && done <= start + duration + 2);
         manager.logout("synthetic", "one", false).await.unwrap();
     });
 }
@@ -592,7 +572,7 @@ async fn oauth_http_and_durable_rotation_share_body_free_exported_context() {
         routing::{get, post},
     };
     use futures_util::StreamExt;
-    use morphiecore_test_support::telemetry::{Collector, attribute};
+    use morphiecore_test_support::diagnostics::LogFile;
     use std::{convert::Infallible, time::Duration};
 
     let token_started = Arc::new(Notify::new());
@@ -651,9 +631,10 @@ async fn oauth_http_and_durable_rotation_share_body_free_exported_context() {
         crate::provider::CredentialBindingId::new("fixture").unwrap(),
         access.clone(),
     );
-    let collector = Collector::start().await;
+    let log_file = LogFile::new();
     let sink = crate::diagnostics::Sink::open(&crate::DiagnosticsConfig {
-        endpoint: collector.endpoint.clone(),
+        log_file: log_file.path.clone(),
+        timeline: true,
         level: crate::LogLevel::Info,
         private_bodies: false,
         body_bytes: 1024,
@@ -680,7 +661,7 @@ async fn oauth_http_and_durable_rotation_share_body_free_exported_context() {
         .unwrap();
     sink.flush().await;
     assert!(
-        collector
+        log_file
             .spans()
             .iter()
             .all(|span| span["name"] != "credential.http")
@@ -699,31 +680,23 @@ async fn oauth_http_and_durable_rotation_share_body_free_exported_context() {
 
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert!(access.material_revision().unwrap() > revision);
-    let spans = collector.spans();
+    let spans = log_file.spans();
     let renewal = spans
         .iter()
         .find(|span| span["name"] == "gateway.credential.renewal")
         .unwrap();
-    assert_eq!(
-        attribute(renewal, "morphiecore.outcome")["stringValue"],
-        "renewed"
-    );
+    assert_eq!(renewal["attributes"]["morphiecore.outcome"], "renewed");
     let client: Vec<_> = spans
         .iter()
         .filter(|span| span["name"] == "credential.http")
         .collect();
     assert_eq!(client.len(), 2);
     for http in client {
-        assert_eq!(http["kind"], 3);
-        assert_eq!(http["traceId"], renewal["traceId"]);
-        assert_eq!(http["parentSpanId"], renewal["spanId"]);
-        assert_eq!(
-            attribute(http, "morphiecore.io.outcome")["stringValue"],
-            "eof"
-        );
+        assert_eq!(http["trace_id"], renewal["trace_id"]);
+        assert_eq!(http["parent_span_id"], renewal["span_id"]);
+        assert_eq!(http["attributes"]["morphiecore.io.outcome"], "eof");
     }
-    let export =
-        serde_json::to_string(&(collector.records(), spans, collector.metadata())).unwrap();
+    let export = serde_json::to_string(&log_file.records()).unwrap();
     for value in [
         "synthetic-access",
         "synthetic-refresh",

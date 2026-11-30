@@ -56,7 +56,7 @@ impl RefreshStorage {
             tracing::Span::none()
         } else {
             tracing::info_span!(target: "morphiecore.credential", parent: &parent,
-                "credential.storage", otel.kind = "internal",
+                "credential.storage",
                 morphiecore.storage.phase = if commit { "commit" } else { "prepare" },
                 morphiecore.storage.published = tracing::field::Empty,
                 morphiecore.outcome = tracing::field::Empty)

@@ -209,7 +209,8 @@ impl Bootstrap {
             "diagnostics_enabled":configuration.diagnostics.is_some(),
             "files_enabled": configuration.files.is_some(),
             "diagnostics":configuration.diagnostics.as_ref().map(|diagnostics| serde_json::json!({
-                "private_bodies":diagnostics.private_bodies,"body_bytes":diagnostics.body_bytes
+                "private_bodies":diagnostics.private_bodies,"body_bytes":diagnostics.body_bytes,
+                "timeline":diagnostics.timeline,"level":diagnostics.level
             })),
             "providers":limits.provider_recovery,
             "selections":plan.explanation,
@@ -228,10 +229,11 @@ impl Bootstrap {
             let state_dir = relative(parent, &files.state_dir)?;
             gateway.configure_files(&accounts, &files.account, &state_dir, activate)?;
         }
-        if let Some(diagnostics) = configuration.diagnostics {
+        if let Some(mut diagnostics) = configuration.diagnostics {
             diagnostics
                 .validate()
                 .map_err(|_| StartupError::Environment)?;
+            diagnostics.log_file = relative(parent, &diagnostics.log_file)?;
             if activate {
                 gateway = gateway.with_diagnostics(diagnostics)?;
             }

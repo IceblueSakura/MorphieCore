@@ -88,15 +88,15 @@ impl std::ops::Deref for Fixture {
 }
 impl Fixture {
     #[cfg(test)]
-    pub(super) fn record_spans(&mut self) -> opentelemetry_sdk::trace::InMemorySpanExporter {
-        let (sink, _, spans) = crate::diagnostics::Sink::memory_signals(crate::LogLevel::Warn);
+    pub(super) fn record_spans(&mut self) -> morphiecore_test_support::diagnostics::Records {
+        let (sink, spans) = crate::diagnostics::Sink::memory_at(crate::LogLevel::Warn);
         std::sync::Arc::get_mut(&mut self.boot.gateway.state)
             .unwrap()
             .diagnostics = Some(sink);
         spans
     }
 
-    pub fn record_failures(&mut self) -> opentelemetry_sdk::logs::InMemoryLogExporter {
+    pub fn record_failures(&mut self) -> morphiecore_test_support::diagnostics::Records {
         let (sink, exporter) = crate::diagnostics::Sink::memory();
         std::sync::Arc::get_mut(&mut self.boot.gateway.state)
             .unwrap()

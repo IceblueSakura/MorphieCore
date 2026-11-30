@@ -35,7 +35,7 @@ async fn catalog_inspection_needs_neither_home_nor_credentials() {
 #[cfg(unix)]
 #[tokio::test]
 async fn fresh_account_setup_live_runner_and_diagnostics_share_the_production_loader() {
-    let collector = crate::telemetry::Collector::start().await;
+    let log_file = morphiecore_test_support::diagnostics::LogFile::new();
     use axum::{Json, http::HeaderMap, routing::post};
     use std::{
         io::Write,
@@ -193,7 +193,7 @@ async fn fresh_account_setup_live_runner_and_diagnostics_share_the_production_lo
             "bind":"127.0.0.1:0",
             "models_file":"models.json",
             "delivery":{"exchange_timeout_ms":120000},
-            "diagnostics":{"endpoint":collector.endpoint}
+            "diagnostics":{"log_file":log_file.path}
         }),
     );
     let mut process = tokio::process::Command::new(env!("CARGO_BIN_EXE_morphiecore"))
@@ -255,10 +255,9 @@ async fn fresh_account_setup_live_runner_and_diagnostics_share_the_production_lo
     assert_eq!(calls.lock().unwrap().len(), 1);
     assert_eq!(calls.lock().unwrap()[0].0, "synthetic-primary");
     assert_eq!(calls.lock().unwrap()[0].1["max_tokens"], 2048);
-    let exported = collector
-        .wait(|logs| logs.iter().any(|log| log["eventName"] == "gateway.failure"))
-        .await
-        .len();
+    let logs = log_file.logs();
+    assert!(logs.iter().any(|log| log["name"] == "gateway.failure"));
+    let rows = log_file.records();
     let mut validation = tokio::process::Command::new(env!("CARGO_BIN_EXE_morphiecore"));
     validation.env_clear().args([
         "--config",
@@ -274,7 +273,7 @@ async fn fresh_account_setup_live_runner_and_diagnostics_share_the_production_lo
         serde_json::from_slice::<Value>(&validated.stdout).unwrap(),
         json!({"valid":true})
     );
-    assert_eq!(collector.records().len(), exported);
+    assert_eq!(log_file.records(), rows);
     let mut explanation = tokio::process::Command::new(env!("CARGO_BIN_EXE_morphiecore"));
     explanation.env_clear().args([
         "--config",
@@ -293,7 +292,7 @@ async fn fresh_account_setup_live_runner_and_diagnostics_share_the_production_lo
     let effective: Value = serde_json::from_slice(&explained.stdout).unwrap();
     assert_eq!(effective["diagnostics_enabled"], true);
     assert_eq!(effective["diagnostics"]["private_bodies"], false);
-    assert!(effective["diagnostics"].get("endpoint").is_none());
+    assert!(effective["diagnostics"].get("log_file").is_none());
     assert_eq!(effective["selections"][0]["account"], "primary");
     assert_eq!(effective["selections"][1]["account"], "backup");
     assert_eq!(
@@ -314,7 +313,7 @@ async fn fresh_account_setup_live_runner_and_diagnostics_share_the_production_lo
         1,
         "explanation must not send or probe"
     );
-    assert_eq!(collector.records().len(), exported);
+    assert_eq!(log_file.records(), rows);
     let status = child_process::run(
         &mut auth(&["status"]),
         b"",
@@ -599,7 +598,7 @@ async fn binary_bootstraps_default_home_files_and_ignores_environment_keys() {
         process.wait().await.unwrap();
     }
 }
-async fn export_synthetic_failure(endpoint: String, private_bodies: bool) {
+async fn write_synthetic_failure(log_file: std::path::PathBuf, private_bodies: bool) {
     use axum::{Json, routing::post};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tower::ServiceExt;
@@ -619,7 +618,8 @@ async fn export_synthetic_failure(endpoint: String, private_bodies: bool) {
     let gate = support::gateway(&origin, Default::default())
         .with_diagnostics(morphiecore::gateway::DiagnosticsConfig {
             level: morphiecore::gateway::LogLevel::Warn,
-            endpoint,
+            log_file,
+            timeline: true,
             private_bodies,
             body_bytes: 4096,
         })
@@ -648,33 +648,16 @@ async fn export_synthetic_failure(endpoint: String, private_bodies: bool) {
 }
 
 #[tokio::test]
-#[ignore = "requires an isolated loopback OTLP collector connected to the development query backend"]
-async fn emit_failure_for_indexed_query() {
-    let endpoint =
-        std::env::var("MORPHIECORE_TEST_INDEXED_OTLP").expect("set the test collector endpoint");
-    let uri: axum::http::Uri = endpoint.parse().expect("test collector URI");
-    assert_eq!(uri.scheme_str(), Some("http"));
-    assert_eq!(uri.host(), Some("127.0.0.1"));
-    assert!(uri.port().is_some() && uri.path() == "/" && uri.query().is_none());
-    export_synthetic_failure(endpoint, false).await;
-}
-
-#[tokio::test]
-async fn private_failure_context_reaches_otlp_with_trusted_identity_and_redacted_bodies() {
-    let collector = crate::telemetry::Collector::start().await;
-    export_synthetic_failure(collector.endpoint.clone(), true).await;
-    let logs = collector
-        .wait(|logs| {
-            logs.iter()
-                .any(|log| log["eventName"] == "gateway.failure.response")
-        })
-        .await;
+async fn private_failure_context_reaches_local_file_with_trusted_identity_and_redacted_bodies() {
+    let log_file = morphiecore_test_support::diagnostics::LogFile::new();
+    write_synthetic_failure(log_file.path.clone(), true).await;
+    let logs = log_file.logs();
     let failure = logs
         .iter()
-        .find(|log| log["eventName"] == "gateway.failure")
+        .find(|log| log["name"] == "gateway.failure")
         .unwrap();
-    assert_eq!(failure["severityText"], "WARN");
-    let spans = collector.spans();
+    assert_eq!(failure["level"], "WARN");
+    let spans = log_file.spans();
     let request_span = spans
         .iter()
         .find(|span| span["name"] == "gateway.request")
@@ -691,53 +674,36 @@ async fn private_failure_context_reaches_otlp_with_trusted_identity_and_redacted
         .iter()
         .find(|span| span["name"] == "gateway.upstream.http")
         .unwrap();
-    assert_eq!(failure["traceId"], request_span["traceId"]);
-    assert_eq!(failure["spanId"], attempt_span["spanId"]);
-    assert_eq!(attempt_span["parentSpanId"], operation_span["spanId"]);
-    assert_eq!(client_span["parentSpanId"], attempt_span["spanId"]);
-    assert_eq!(client_span["traceId"], request_span["traceId"]);
-    assert_eq!(client_span["kind"], 3, "OTLP client span");
+    assert_eq!(failure["trace_id"], request_span["trace_id"]);
+    assert_eq!(failure["span_id"], attempt_span["span_id"]);
+    assert_eq!(attempt_span["parent_span_id"], operation_span["span_id"]);
+    assert_eq!(client_span["parent_span_id"], attempt_span["span_id"]);
+    assert_eq!(client_span["trace_id"], request_span["trace_id"]);
+
     assert_eq!(
-        crate::telemetry::attribute(client_span, "morphiecore.io.outcome")["stringValue"],
-        "eof",
+        client_span["attributes"]["morphiecore.io.outcome"], "eof",
         "failed status does not imply a transport failure"
     );
-    assert_eq!(operation_span["parentSpanId"], request_span["spanId"]);
+    assert_eq!(operation_span["parent_span_id"], request_span["span_id"]);
     let followup = logs
         .iter()
-        .find(|log| log["eventName"] == "gateway.failure.response")
+        .find(|log| log["name"] == "gateway.failure.response")
         .unwrap();
-    assert_eq!(followup["spanId"], request_span["spanId"]);
-    assert_eq!(failure["traceId"].as_str().unwrap().len(), 32);
+    assert_eq!(followup["span_id"], request_span["span_id"]);
+    assert!(failure["trace_id"].is_u64());
     let trace_text = serde_json::to_string(&spans).unwrap();
     assert!(
         !trace_text.contains("business-prompt")
             && !trace_text.contains("synthetic business failure")
     );
-    assert_eq!(
-        crate::telemetry::attribute(failure, "http.response.status_code")["intValue"],
-        "400"
-    );
-    assert_eq!(
-        crate::telemetry::attribute(failure, "agent_id")["stringValue"],
-        "fixture-agent"
-    );
-    let id = crate::telemetry::attribute(failure, "request_id")["stringValue"]
-        .as_str()
-        .unwrap();
+    assert_eq!(failure["attributes"]["http.response.status_code"], 400);
+    assert_eq!(failure["attributes"]["agent_id"], "fixture-agent");
+    let id = failure["attributes"]["request_id"].as_str().unwrap();
     assert_ne!(id, "forged-request");
     for log in &logs {
-        assert_eq!(
-            crate::telemetry::attribute(log, "request_id")["stringValue"],
-            id
-        );
+        assert_eq!(log["attributes"]["request_id"], id);
     }
-    let text = format!(
-        "{} {} {}",
-        serde_json::to_string(&logs).unwrap(),
-        trace_text,
-        serde_json::to_string(&collector.metadata()).unwrap()
-    );
+    let text = format!("{} {}", serde_json::to_string(&logs).unwrap(), trace_text);
     assert!(text.contains("business-prompt") && text.contains("synthetic business failure"));
     for secret in [
         support::CLIENT_KEY,
@@ -754,46 +720,21 @@ async fn private_failure_context_reaches_otlp_with_trusted_identity_and_redacted
 
 #[tokio::test]
 async fn failure_export_without_capture_contains_only_closed_metadata() {
-    let collector = crate::telemetry::Collector::start().await;
-    export_synthetic_failure(collector.endpoint.clone(), false).await;
+    let log_file = morphiecore_test_support::diagnostics::LogFile::new();
+    write_synthetic_failure(log_file.path.clone(), false).await;
     assert!(
-        collector
+        log_file
             .records()
             .iter()
-            .any(|log| log["eventName"] == "gateway.failure")
+            .any(|log| log["name"] == "gateway.failure")
     );
     assert!(
-        collector
+        log_file
             .records()
             .iter()
-            .all(|log| log["eventName"] != "gateway.failure.response")
+            .all(|log| log["name"] != "gateway.failure.response")
     );
-    let metadata = collector.metadata();
-    let resource = metadata
-        .iter()
-        .find(|entry| {
-            entry["attributes"]
-                .as_array()
-                .is_some_and(|fields| fields.iter().any(|field| field["key"] == "service.name"))
-        })
-        .expect("an exported resource");
-    let mut keys: Vec<_> = resource["attributes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|field| field["key"].as_str().unwrap())
-        .collect();
-    keys.sort_unstable();
-    assert_eq!(
-        keys,
-        [
-            "morphiecore.build.revision",
-            "service.name",
-            "service.version"
-        ]
-    );
-    let export =
-        serde_json::to_string(&(collector.records(), collector.spans(), metadata)).unwrap();
+    let export = serde_json::to_string(&log_file.records()).unwrap();
     for canary in [
         support::CLIENT_KEY,
         "synthetic-upstream-credential-0001",
@@ -808,119 +749,4 @@ async fn failure_export_without_capture_contains_only_closed_metadata() {
     ] {
         assert!(!export.contains(canary), "{canary}");
     }
-}
-
-#[tokio::test]
-async fn unavailable_or_stalled_export_cannot_block_admission_or_a_healthy_generation() {
-    use axum::{Json, body::Body, response::IntoResponse, routing::post};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use tower::ServiceExt;
-    let calls = Arc::new(AtomicUsize::new(0));
-    let observed = calls.clone();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let _upstream = Guard(tokio::spawn(async move {
-        axum::serve(
-            listener,
-            Router::new().route(
-                "/chat/completions",
-                post(move |Json(request): Json<Value>| {
-                    let calls = observed.clone();
-                    async move {
-                        calls.fetch_add(1, Ordering::SeqCst);
-                        if request["stream"] == true {
-                            let wire = crate::chat_wire::events(2)
-                                .iter()
-                                .map(|event| format!("data: {event}\n\n"))
-                                .collect::<String>()
-                                + "data: [DONE]\n\n";
-                            ([("content-type", "text/event-stream")], wire).into_response()
-                        } else {
-                            Json(crate::chat_wire::response(2)).into_response()
-                        }
-                    }
-                }),
-            ),
-        )
-        .await
-        .unwrap();
-    }));
-    for stalled in [false, true] {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let _collector = if stalled {
-            Some(Guard(tokio::spawn(async move {
-                axum::serve(
-                    listener,
-                    Router::new().route(
-                        "/v1/logs",
-                        post(|| async { std::future::pending::<StatusCode>().await }),
-                    ),
-                )
-                .await
-                .unwrap();
-            })))
-        } else {
-            drop(listener);
-            None
-        };
-        let gate = support::gateway(&origin, Default::default())
-            .with_diagnostics(morphiecore::gateway::DiagnosticsConfig {
-                level: morphiecore::gateway::LogLevel::Warn,
-                endpoint,
-                private_bodies: false,
-                body_bytes: 1024,
-            })
-            .unwrap();
-        // Repeated failures and a healthy request must not wait for a stalled exporter.
-        for _ in 0..80 {
-            let response = tokio::time::timeout(
-                Duration::from_secs(5),
-                gate.router().oneshot(
-                    axum::http::Request::builder()
-                        .method("POST")
-                        .uri("/v1/chat/completions")
-                        .header("authorization", format!("Bearer {}", support::CLIENT_KEY))
-                        .header("content-type", "application/json")
-                        .body(Body::from("invalid JSON"))
-                        .unwrap(),
-                ),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-            assert_eq!(response.status(), 400);
-            axum::body::to_bytes(response.into_body(), 4096)
-                .await
-                .unwrap();
-        }
-        let response = tokio::time::timeout(
-            Duration::from_secs(5),
-            gate.router().oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/v1/chat/completions")
-                    .header("authorization", format!("Bearer {}", support::CLIENT_KEY))
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        json!({"model":"public-model","messages":[{"role":"user","content":"ok"}]})
-                            .to_string(),
-                    ))
-                    .unwrap(),
-            ),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(response.status(), 200);
-        let body: Value = serde_json::from_slice(
-            &axum::body::to_bytes(response.into_body(), 65536)
-                .await
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(body["choices"][0]["message"]["content"], "old 🧪");
-        gate.shutdown();
-    }
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
 }

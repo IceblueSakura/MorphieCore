@@ -145,8 +145,8 @@ async fn recovery_clock_stops_at_content_not_headers_or_lifecycle_and_keeps_heal
         let state = Status::default();
         let (tx, mut rx) = mpsc::channel(1);
         let signals = matches!(mode, "content" | "empty" | "cancel-before-retry")
-            .then(|| crate::diagnostics::Sink::memory_signals(crate::LogLevel::Warn));
-        let mut trace = Trace::new(signals.as_ref().map(|(sink, _, _)| sink));
+            .then(|| crate::diagnostics::Sink::memory_at(crate::LogLevel::Warn));
+        let mut trace = Trace::new(signals.as_ref().map(|(sink, _)| sink));
         let deadline =
             Instant::now() + Duration::from_secs(if mode == "deadline" { 1 } else { 120 });
         let result;
@@ -190,14 +190,11 @@ async fn recovery_clock_stops_at_content_not_headers_or_lifecycle_and_keeps_heal
                 // Wait for the first attempt to record a scheduled recovery,
                 // then cancel before the positive Retry-After can elapse.
                 tokio::time::pause();
-                let spans = &signals.as_ref().unwrap().2;
+                let spans = &signals.as_ref().unwrap().1;
                 let started = std::time::Instant::now();
-                while !spans.get_finished_spans().unwrap().iter().any(|span| {
-                    span.name == "gateway.attempt"
-                        && span.attributes.contains(&opentelemetry::KeyValue::new(
-                            "morphiecore.retry.planned",
-                            true,
-                        ))
+                while !spans.spans().iter().any(|span| {
+                    span["name"] == "gateway.attempt"
+                        && span["attributes"]["morphiecore.retry.planned"] == true
                 }) {
                     assert!(
                         started.elapsed() < Duration::from_secs(3),
@@ -342,32 +339,34 @@ async fn recovery_clock_stops_at_content_not_headers_or_lifecycle_and_keeps_heal
         }
         drop(trace);
         if mode == "cancel-before-retry" {
-            let (_sink, logs, spans) = signals.unwrap();
-            let spans = spans.get_finished_spans().unwrap();
+            let (_sink, records) = signals.unwrap();
+            let spans = records.spans();
             assert_eq!(
-                spans.iter().filter(|s| s.name == "gateway.attempt").count(),
+                spans
+                    .iter()
+                    .filter(|s| s["name"] == "gateway.attempt")
+                    .count(),
                 1
             );
             assert_eq!(
                 spans
                     .iter()
-                    .filter(|s| s.name == "gateway.upstream.http")
+                    .filter(|s| s["name"] == "gateway.upstream.http")
                     .count(),
                 1
             );
-            assert_eq!(logs.get_emitted_logs().unwrap().len(), 1);
-        } else if let Some((_sink, _, spans)) = signals {
-            let spans = spans.get_finished_spans().unwrap();
+            assert_eq!(records.logs().len(), 1);
+        } else if let Some((_sink, records)) = signals {
+            let spans = records.spans();
             let second = spans
                 .iter()
-                .filter(|span| span.name == "gateway.attempt")
+                .filter(|span| span["name"] == "gateway.attempt")
                 .nth(1)
                 .expect("second attempt after real recovery");
             assert_eq!(
-                second
-                    .events
-                    .iter()
-                    .any(|event| event.name == "gateway.client.first_projected_content"),
+                records.milestones().iter().any(|event| event["name"]
+                    == "gateway.client.first_projected_content"
+                    && event["span_id"] == second["span_id"]),
                 mode == "content",
                 "an accepted empty terminal is not projected content"
             );

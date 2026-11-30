@@ -51,7 +51,7 @@ pub struct Gateway {
 }
 /// Optional observation sinks, installed before the gateway is shared.
 impl Gateway {
-    /// Enable correlated Logs/Traces at a trusted OTLP/HTTP base URL.
+    /// Enable correlated diagnostics at a trusted local file path.
     pub fn with_diagnostics(mut self, config: DiagnosticsConfig) -> Result<Self, StartupError> {
         let state = Arc::get_mut(&mut self.state).ok_or(StartupError::Environment)?;
         state.diagnostics =
@@ -67,7 +67,7 @@ impl Gateway {
             sink.flush().await;
         }
     }
-    /// Stop observation producers first; a composition root then closes both providers.
+    /// Stop observation producers first; the owner then drains the local writer.
     pub async fn shutdown_diagnostics(&self) {
         if let Some(sink) = &self.state.diagnostics {
             sink.shutdown().await;

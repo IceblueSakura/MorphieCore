@@ -457,10 +457,9 @@ async fn abandoned_embedding_releases_upstream_and_its_permit_before_and_during_
         assert_eq!(permits.available_permits(), 0);
         assert!(
             spans
-                .get_finished_spans()
-                .unwrap()
+                .spans()
                 .iter()
-                .all(|span| span.name != "gateway.upstream.http")
+                .all(|span| span["name"] != "gateway.upstream.http")
         );
         pending.abort();
         assert!(pending.await.unwrap_err().is_cancelled());
@@ -483,25 +482,20 @@ async fn abandoned_embedding_releases_upstream_and_its_permit_before_and_during_
     server.abort();
     let _ = server.await;
     checked.expect("standalone exchange did not release its upstream body and permit");
-    let spans = spans.get_finished_spans().unwrap();
+    let spans = spans.spans();
     let clients: Vec<_> = spans
         .iter()
-        .filter(|span| span.name == "gateway.upstream.http")
+        .filter(|span| span["name"] == "gateway.upstream.http")
         .collect();
     assert_eq!(clients.len(), 2);
     for outcome in ["not_drained", "eof"] {
         let client = clients
             .iter()
-            .find(|span| {
-                span.attributes.contains(&opentelemetry::KeyValue::new(
-                    "morphiecore.io.outcome",
-                    outcome,
-                ))
-            })
+            .find(|span| span["attributes"]["morphiecore.io.outcome"] == outcome)
             .unwrap();
-        assert!(spans.iter().any(|span| span.name == "gateway.attempt"
-            && span.span_context.span_id() == client.parent_span_id
-            && span.span_context.trace_id() == client.span_context.trace_id()));
+        assert!(spans.iter().any(|span| span["name"] == "gateway.attempt"
+            && span["span_id"] == client["parent_span_id"]
+            && span["trace_id"] == client["trace_id"]));
     }
 }
 

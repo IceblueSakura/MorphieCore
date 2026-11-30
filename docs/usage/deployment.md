@@ -1,6 +1,6 @@
 # Gateway Deployment and Operations
 
-This guide covers starting the gateway daemon, building and deploying binary-only SSH releases, fronting the loopback listener with Nginx, and running optional loopback telemetry receivers.
+This guide covers starting the gateway daemon, building and deploying binary-only SSH releases, fronting the loopback listener with Nginx, and inspecting local diagnostics.
 
 See [Gateway Configuration](gateway-configuration.md) for JSON configuration schemas and templates, [Credentials and Diagnostics](credentials-and-diagnostics.md) for credential provisioning, and [Architecture Runtime](../architecture/runtime-and-routing.md) for delivery and cancellation contracts.
 
@@ -9,9 +9,8 @@ See [Gateway Configuration](gateway-configuration.md) for JSON configuration sch
 - [Start the gateway](#start-the-gateway)
   - [Binary-only SSH releases](#binary-only-ssh-releases)
 - [Reverse-proxy deployment](#reverse-proxy-deployment)
-- [Diagnostics receivers](#diagnostics-receivers)
-  - [Loopback file receiver](#loopback-file-receiver)
-  - [Indexed development query](#indexed-development-query)
+- [Local diagnostics](#local-diagnostics)
+  - [Inspect a request timeline](#inspect-a-request-timeline)
 
 ## Start the gateway
 
@@ -121,56 +120,34 @@ The active HTTP/2 directive requires a suitable module and Nginx 1.25.1 or newer
 
 Nginx references: [proxy controls](https://nginx.org/en/docs/http/ngx_http_proxy_module.html), [gzip](https://nginx.org/en/docs/http/ngx_http_gzip_module.html), [request limits and headers](https://nginx.org/en/docs/http/ngx_http_core_module.html). Run `nginx -t` against the actual deployment configuration and use the separate [proxy delivery gate](../development.md#reverse-proxy-delivery-gate) before claiming client acceptance. That gate does not deploy Nginx or certify TLS, HTTP/2/3, radio loss or request compression.
 
-## Diagnostics receivers
+## Local diagnostics
 
-### Loopback file receiver
+Enable [`diagnostics.log_file`](gateway-configuration.md#failure-diagnostics) and pre-create its parent directory as the gateway user with mode `0700` (or a private ACL on non-Unix hosts). The gateway is the only writer; Unix files are created with mode `0600`. It opens the file in append mode and does not rotate, prune or `fsync` it. To archive a file, stop the gateway, move the file aside, then restart so it opens the new path. Moving or removing an open file does not make the gateway reopen it. Monitor disk space; a write error disables logging until restart, not request handling. After an unclean stop, archive a file with an incomplete final line instead of appending to that partial record.
 
-The minimal receiver is official `otelcol` with its OTLP HTTP receiver, memory limiter and file exporter. [Release pin and source](../references.md#telemetry-dependency-selection) own the selected version. Use [collector configuration](../../config/otelcol.example.yaml) and [user service](../../config/otelcol.example.service); no container, Collector-to-backend forwarding, external listener or custom receiver is required.
-
-Install the verified binary at `~/.local/lib/morphiecore-otel/0.165.0/otelcol`, create `~/.local/share/morphiecore-otel/logs` with mode `0700`, and copy the configuration to `~/.local/share/morphiecore-otel/collector.yaml`. Copy the unit to `~/.config/systemd/user/morphiecore-otel.service`. Keep configuration/unit files private. Validate from the configured working directory before enabling:
+Each line is a JSON object with `kind` (`event`, `milestone`, or `span`), `name`, `level`, epoch microseconds `time_us`, and an `attributes` object. Correlated rows carry `trace_id` and `span_id`; child rows also have `parent_span_id`. Use `attributes.request_id` to locate a gateway request. Private failure context is opt-in and may appear under `body`; select metadata instead of dumping whole records.
 
 ```sh
-cd ~/.local/share/morphiecore-otel
-~/.local/lib/morphiecore-otel/0.165.0/otelcol validate --config=collector.yaml
-systemctl --user daemon-reload
-systemctl --user enable --now morphiecore-otel.service
+tail -n 100 events.jsonl | jq -c '{time_us, name, level, request_id: .attributes.request_id, error: .attributes["error.type"]}'
 ```
 
-The template listens only on `127.0.0.1:4318` and disables Collector metrics serving. Point MorphieCore diagnostics there with `private_bodies:false`. The file exporter is alpha; verify reception, restart preservation, rotation, access and isolated write failures with synthetic records before relying on it.
+### Inspect a request timeline
 
-The selected exporter creates mode-`0644` files on rotation despite the service umask. **The mode-`0700` parent directory is the access boundary**; do not move those files into a shared directory. Logs and Traces each retain one current file and at most eight 16-MiB backups. Cleanup may transiently retain extra backups. `max_days` applies only to rotated files and is not strict TTL. Neither HTTP acceptance nor successful file writes promise fsync durability or zero loss.
-
-Files contain newline-delimited OTLP JSON **batches**, not one event per line. Query through SSH, bound the time/row range, and select metadata instead of printing bodies. For example, show the last 20 records' metadata with Python:
+With `diagnostics.timeline` enabled, completed spans include monotonic `duration_us`. To inspect an individual request, select it first, then convert the selected milestones and spans to Chrome Trace JSON. The conversion excludes attributes and bodies; keep the result private. No tracing backend or browser is needed on the gateway host.
 
 ```sh
-python3 - <<'PY'
-import collections, json, pathlib
-rows = collections.deque(maxlen=20)
-root = pathlib.Path.home() / ".local/share/morphiecore-otel/logs"
-for path in sorted(root.glob("generation*.jsonl"), key=lambda p: p.stat().st_mtime):
-    with path.open() as source:
-        for line in source:
-            for resource in json.loads(line).get("resourceLogs", []):
-                for scope in resource.get("scopeLogs", []):
-                    for record in scope.get("logRecords", []):
-                        rows.append({key: record[key] for key in
-                                     ("timeUnixNano", "eventName", "severityText", "traceId", "spanId", "attributes")
-                                     if key in record})
-for row in rows:
-    print(json.dumps(row))
-PY
+umask 077
+jq -c --arg request "$request_id" '
+  select(.attributes.request_id == $request and (.kind == "span" or .kind == "milestone"))
+' events.jsonl |
+jq -s '
+  (map(.span_id) | unique | to_entries
+   | map({key: (.value | tostring), value: (.key + 1)}) | from_entries) as $tracks
+  | {traceEvents: map(
+      {name, ts: .time_us, pid: 1, tid: $tracks[(.span_id | tostring)]}
+      + if .kind == "span" then {ph: "X", dur: .duration_us}
+        else {ph: "i", s: "t"} end
+    )}
+' > trace.json
 ```
 
-### Indexed development query
-
-Use only synthetic traffic and a disposable trusted backend. In a private scratch copy of the [Collector example](../../config/otelcol.example.yaml), add an `otlp_http` exporter for the local development backend to both pipelines. Keep the Collector and the backend's published ports on loopback. The file-only receiver does not answer indexed queries.
-
-With the Collector validated and running, use the existing gateway failure fixture. It disables private capture and rejects non-loopback export destinations:
-
-```sh
-MORPHIECORE_TEST_INDEXED_OTLP=http://127.0.0.1:4318 \
-  cargo test --locked --offline --test gateway \
-  bootstrap::emit_failure_for_indexed_query -- --ignored --exact
-```
-
-With the [pinned development backend](../references.md#telemetry-dependency-selection), query Loki with `{service_name="morphiecore"} | stage="intake"`, bounded to the fixture's time window and a small row limit. Confirm `error_type=recovery.request`; use the indexed log's `trace_id` to open the Tempo trace and its `span_id` to select `gateway.attempt`. Follow `parentSpanId` to `gateway.operation` and `gateway.request`. When querying the Tempo JSON API directly, normalize base64 IDs to hex before comparison. The test alone sends the fixture; the query verifies indexing and lineage. Stop the test backend and discard its scratch data afterward.
+Open `trace.json` in [Perfetto](https://perfetto.dev/docs/visualization/perfetto-ui), or analyze it with [Trace Processor](https://perfetto.dev/docs/analysis/trace-processor). A span's duration is elapsed time, including async waits, not CPU time.

@@ -51,11 +51,11 @@ struct StateData {
     recovery: Option<Arc<crate::credential_recovery::Recovery>>,
 }
 impl Fixture {
-    pub async fn stop_and_export(&mut self) {
+    pub async fn stop_and_flush(&mut self) {
         self.gateway.shutdown();
         tokio::time::timeout(std::time::Duration::from_secs(5), &mut self.tasks[0])
             .await
-            .expect("test listener drains before telemetry shutdown")
+            .expect("test listener drains before diagnostics shutdown")
             .unwrap();
         self.gateway.shutdown_diagnostics().await;
     }
@@ -250,9 +250,9 @@ pub async fn start(profile: GenerationApi, fallback: bool) -> Fixture {
 pub async fn start_with_diagnostics(
     profile: GenerationApi,
     fallback: bool,
-    endpoint: &str,
+    log_file: &std::path::Path,
 ) -> Fixture {
-    start_with_recovery(profile, fallback, false, false, None, Some(endpoint)).await
+    start_with_recovery(profile, fallback, false, false, None, Some(log_file)).await
 }
 
 #[allow(dead_code)] // The explicit SDK gate owns the connected nine-direction exit.
@@ -275,7 +275,7 @@ async fn start_with_recovery(
     recover: bool,
     required_history: bool,
     ordinary: Option<GenerationProtocol>,
-    diagnostics: Option<&str>,
+    diagnostics: Option<&std::path::Path>,
 ) -> Fixture {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let control = Arc::new(Control::default());
@@ -444,10 +444,11 @@ async fn start_with_recovery(
         None,
     )
     .unwrap();
-    let gateway = if let Some(endpoint) = diagnostics {
+    let gateway = if let Some(log_file) = diagnostics {
         gateway
             .with_diagnostics(crate::morphiecore::gateway::DiagnosticsConfig {
-                endpoint: endpoint.to_owned(),
+                log_file: log_file.to_owned(),
+                timeline: true,
                 level: crate::morphiecore::gateway::LogLevel::Warn,
                 private_bodies: false,
                 body_bytes: 1024,

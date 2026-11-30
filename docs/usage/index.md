@@ -8,7 +8,7 @@ The usage documentation is modularized into specialized domain guides:
 |---|---|---|
 | **Credentials & Diagnostics** | [Credentials and Diagnostics](credentials-and-diagnostics.md) | `morphiecore-auth` (API keys, account declaration, OAuth), `morphiecore-upstream` (probing, model listing) |
 | **Gateway Configuration** | [Gateway Configuration](gateway-configuration.md) | Configuration templates, `gateway.json`/`auth.json`/`models.json` schemas, Agent API keys, diagnostics, and delta coalescing |
-| **Deployment & Operations** | [Gateway Deployment and Operations](deployment.md) | Daemon startup, binary-only SSH releases, Nginx reverse proxy, and loopback OTLP receivers |
+| **Deployment & Operations** | [Gateway Deployment and Operations](deployment.md) | Daemon startup, binary-only SSH releases, Nginx reverse proxy, and local diagnostics |
 | **Client Requests** | [Client Request Guide](client-requests.md) | Request wire formats (Responses, Chat Completions, Messages), cache markers, custom tools, media, experimental stateful rejection, and cache affinity |
 | **API Reference** | [HTTP API Reference and Errors](api-reference.md) | Standalone endpoints (Embeddings, Model discovery, Capability notices) and unified error mapping |
 

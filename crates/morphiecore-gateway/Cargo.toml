@@ -9,7 +9,6 @@ description = "HTTP ingress, startup bootstrap, routing, recovery and diagnostic
 test-hooks = [
     "morphiecore-runtime/test-hooks",
     "dep:morphiecore-test-support",
-    "opentelemetry_sdk/testing",
 ]
 
 [dependencies]
@@ -23,16 +22,13 @@ axum.workspace = true
 base64.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
+fs-mistrust.workspace = true
 getrandom.workspace = true
 httpdate.workspace = true
 hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util.workspace = true
 mime.workspace = true
 multer.workspace = true
-opentelemetry.workspace = true
-opentelemetry_sdk.workspace = true
-opentelemetry-otlp.workspace = true
-opentelemetry-appender-tracing.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -44,7 +40,6 @@ tokio = { workspace = true, features = ["fs", "process"] }
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-tracing-opentelemetry.workspace = true
 url.workspace = true
 zstd.workspace = true
 
@@ -57,7 +52,6 @@ libc.workspace = true
 [dev-dependencies]
 morphiecore-runtime = { workspace = true, features = ["test-hooks"] }
 morphiecore-test-support.workspace = true
-opentelemetry_sdk = { workspace = true, features = ["testing"] }
 reqwest = { workspace = true, features = ["json"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

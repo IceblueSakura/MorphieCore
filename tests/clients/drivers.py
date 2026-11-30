@@ -73,7 +73,7 @@ def gateway_configuration(root, native, origin, *, credential_root=None,
         "credentials_dir": str((credential_root or root) / "credentials"),
         "delivery": {"exchange_timeout_ms": exchange_timeout_ms}}
     if diagnostics is not None:
-        service["diagnostics"] = {"endpoint": diagnostics}
+        service["diagnostics"] = {"log_file": str(diagnostics)}
     if concurrency is not None:
         service["resources"] = {"concurrency": concurrency}
     private_json(root / "gateway.json", service)

@@ -52,12 +52,7 @@ httparse = "=1.10.1"
 unicode-general-category = "=1.1.0"
 zstd = { version = "=0.13.6", default-features = false }
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
-tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["std", "registry", "fmt"] }
-tracing-opentelemetry = { version = "=0.34.0", default-features = false }
-opentelemetry-appender-tracing = { version = "=0.33.1", default-features = false }
-opentelemetry = { version = "=0.33.1", default-features = false, features = ["logs", "trace"] }
-opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["logs", "trace", "internal-logs"] }
-opentelemetry-otlp = { version = "=0.33.1", default-features = false, features = ["logs", "trace", "http-json", "reqwest-blocking-client"] }
+tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["std", "registry"] }
 xxhash-rust = { version = "=0.8.19", default-features = false, features = ["xxh3"] }
 windows-permissions = "=0.2.4"
 libc = "=0.2.191"
@@ -103,8 +98,6 @@ morphiecore-test-support.workspace = true
 aws-lc-rs.workspace = true
 base64.workspace = true
 futures-util.workspace = true
-opentelemetry.workspace = true
-opentelemetry_sdk = { workspace = true, features = ["testing"] }
 proptest.workspace = true
 tempfile.workspace = true
 reqwest = { workspace = true, features = ["json"] }

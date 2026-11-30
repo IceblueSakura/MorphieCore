@@ -1,13 +1,13 @@
 //! Pinned OpenAI SDK through catalog-backed Chat/Responses Routers and synthetic origins.
 use crate::openai_tool_loop as fixture;
 use morphiecore::protocol::openai::GenerationApi;
-use morphiecore_test_support::telemetry::Collector;
+use morphiecore_test_support::diagnostics::LogFile;
 use std::time::Duration;
 
 async fn history_case(
     profile: GenerationApi,
     recovery_stream: Option<bool>,
-    collector: Option<&Collector>,
+    log_file: Option<&LogFile>,
 ) {
     let (script, requests) = match profile {
         GenerationApi::Chat => ("tests/sdk/chat_tool_history.py", 6),
@@ -20,8 +20,8 @@ async fn history_case(
     };
     let mut fixture = if recovery_stream.is_some() {
         fixture::start_recovery().await
-    } else if let Some(collector) = collector {
-        fixture::start_with_diagnostics(profile, false, &collector.endpoint).await
+    } else if let Some(log_file) = log_file {
+        fixture::start_with_diagnostics(profile, false, &log_file.path).await
     } else {
         fixture::start(profile, false).await
     };
@@ -56,10 +56,10 @@ async fn history_case(
     if let Some(recovery) = &fixture.recovery {
         recovery.assert_complete(3, false);
     }
-    if let Some(collector) = collector {
-        fixture.stop_and_export().await;
+    if let Some(log_file) = log_file {
+        fixture.stop_and_flush().await;
         assert_eq!(
-            collector
+            log_file
                 .spans()
                 .iter()
                 .filter(|span| span["name"] == "gateway.upstream.http")
@@ -78,9 +78,8 @@ async fn chat_tool_result_and_final_history() {
 #[tokio::test]
 #[ignore = "requires pinned OpenAI SDK; synthetic Responses JSON/SSE stateless history"]
 async fn responses_stateless_history() {
-    history_case(GenerationApi::Responses, None, None).await;
-    let collector = Collector::start().await;
-    history_case(GenerationApi::Responses, None, Some(&collector)).await;
+    let log_file = LogFile::new();
+    history_case(GenerationApi::Responses, None, Some(&log_file)).await;
 }
 
 #[tokio::test]
@@ -114,7 +113,6 @@ async fn ordinary_tools_across_all_client_and_target_protocols() {
         assert_eq!(report["stateless_history"], true);
         assert_eq!(report["http_requests"], 18);
         assert_eq!(fixture.seen.lock().unwrap().len(), 18);
-        fixture.gateway.flush_diagnostics().await;
     }
 }
 

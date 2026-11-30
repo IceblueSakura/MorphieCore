@@ -15,9 +15,9 @@ async fn tool_publication_withholds_success_until_eof_and_never_replays() {
 #[tokio::test]
 async fn exported_attempt_endings_preserve_publication_and_cancellation() {
     for mode in ["hold", "terminal-cut", "cancel"] {
-        let collector = crate::telemetry::Collector::start().await;
-        publication_case(GenerationApi::Responses, mode, Some(&collector)).await;
-        let spans = collector.spans();
+        let log_file = morphiecore_test_support::diagnostics::LogFile::new();
+        publication_case(GenerationApi::Responses, mode, Some(&log_file)).await;
+        let spans = log_file.spans();
         let only = |name: &str| {
             let found: Vec<_> = spans.iter().filter(|span| span["name"] == name).collect();
             assert_eq!(found.len(), 1, "{mode}: {name}");
@@ -25,16 +25,17 @@ async fn exported_attempt_endings_preserve_publication_and_cancellation() {
         };
         let attempt = only("gateway.attempt");
         let io = only("gateway.upstream.http");
-        assert_eq!(io["parentSpanId"], attempt["spanId"]);
-        let finals = attempt["events"]
-            .as_array()
-            .unwrap()
+        assert_eq!(io["parent_span_id"], attempt["span_id"]);
+        let finals = log_file
+            .records()
             .iter()
-            .filter(|event| event["name"] == "gateway.client.final_handoff")
+            .filter(|event| {
+                event["name"] == "gateway.client.final_handoff"
+                    && event["span_id"] == attempt["span_id"]
+            })
             .count();
         assert_eq!(finals, usize::from(mode == "hold"));
-        let export =
-            serde_json::to_string(&(collector.records(), spans, collector.metadata())).unwrap();
+        let export = serde_json::to_string(&log_file.records()).unwrap();
         for canary in [
             fixture::CLIENT_KEY,
             "synthetic-tool-history-upstream",
@@ -50,12 +51,12 @@ async fn exported_attempt_endings_preserve_publication_and_cancellation() {
 async fn publication_case(
     profile: GenerationApi,
     mode: &str,
-    collector: Option<&crate::telemetry::Collector>,
+    log_file: Option<&morphiecore_test_support::diagnostics::LogFile>,
 ) {
     use std::time::Duration;
     let chat = profile == GenerationApi::Chat;
-    let mut fixture = if let Some(collector) = collector {
-        fixture::start_with_diagnostics(profile, true, &collector.endpoint).await
+    let mut fixture = if let Some(log_file) = log_file {
+        fixture::start_with_diagnostics(profile, true, &log_file.path).await
     } else {
         fixture::start(profile, true).await
     };
@@ -194,8 +195,8 @@ async fn publication_case(
             400
         );
     }
-    if collector.is_some() {
-        fixture.stop_and_export().await;
+    if log_file.is_some() {
+        fixture.stop_and_flush().await;
     }
 }
 struct UpstreamDrop(std::sync::Arc<tokio::sync::Notify>);

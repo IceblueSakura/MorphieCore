@@ -108,7 +108,7 @@ async fn source_decode_and_planning_failures_have_separate_boundaries_without_at
     .unwrap_err();
     assert_eq!(error.status, 400);
     assert_eq!(report.request_error().unwrap().1, 400);
-    let logs = exporter.get_emitted_logs().unwrap();
+    let logs = exporter.logs();
     assert_eq!(logs.len(), 1);
     let encoded = format!("{logs:?}");
     assert!(!encoded.contains("fixture-chat"));
@@ -369,7 +369,7 @@ async fn model_request_limits_do_not_suppress_client_reported_facts() {
 
 #[tokio::test]
 async fn diagnostics_correlate_auth_rejection_without_capturing_unauthenticated_input() {
-    let (sink, exporter, spans) = crate::diagnostics::Sink::memory_signals(crate::LogLevel::Warn);
+    let (sink, exporter) = crate::diagnostics::Sink::memory_at(crate::LogLevel::Warn);
     let mut gate = gateway(Limits::default());
     let state = Arc::get_mut(&mut gate.state).unwrap();
     state.diagnostics = Some(sink);
@@ -406,51 +406,29 @@ async fn diagnostics_correlate_auth_rejection_without_capturing_unauthenticated_
             unrelated.span().in_scope(|| drop(response));
         }
     }
-    let logs = exporter.get_emitted_logs().unwrap();
+    let logs = exporter.logs();
     assert!(!logs.is_empty());
-    for log in &logs {
-        assert!(log.record.trace_context().is_some());
-        let has_agent = log.record.attributes_iter().any(|(key, value)| {
-            key.as_str() == "agent_id"
-                && *value == opentelemetry::logs::AnyValue::from("fixture-agent")
-        });
-        if log.record.event_name() == Some("gateway.auth.rejected") {
-            assert!(!has_agent);
-        } else {
-            assert!(has_agent);
-        }
-    }
-    let spans = spans.get_finished_spans().unwrap();
+    let spans = exporter.spans();
     assert_eq!(spans.len(), 6);
     for log in &logs {
-        let context = log.record.trace_context().unwrap();
+        assert!(log["span_id"].is_u64());
+        let has_agent = log["attributes"]["agent_id"] == "fixture-agent";
+        assert_eq!(has_agent, log["name"] != "gateway.auth.rejected");
         assert!(
-            spans
-                .iter()
-                .any(|span| span.span_context.trace_id() == context.trace_id
-                    && span.span_context.span_id() == context.span_id)
+            spans.iter().any(
+                |span| span["trace_id"] == log["trace_id"] && span["span_id"] == log["span_id"]
+            )
         );
-        if let Some((_, id)) = log
-            .record
-            .attributes_iter()
-            .find(|(key, _)| key.as_str() == "request_id")
-        {
-            let opentelemetry::logs::AnyValue::String(id) = id else {
-                panic!("request id");
-            };
-            let span = spans
-                .iter()
-                .find(|span| {
-                    span.attributes.iter().any(|kv| {
-                        kv.key.as_str() == "morphiecore.request_id"
-                            && kv.value.as_str() == id.as_str()
-                    })
-                })
-                .unwrap();
-            assert_eq!(context.trace_id, span.span_context.trace_id());
-            if log.record.event_name() == Some("gateway.failure.response") {
-                assert_eq!(context.span_id, span.span_context.span_id());
-            }
+        let id = &log["attributes"]["request_id"];
+        let request = spans
+            .iter()
+            .find(|span| {
+                span["name"] == "gateway.request" && span["attributes"]["request_id"] == *id
+            })
+            .unwrap();
+        assert_eq!(request["trace_id"], log["trace_id"]);
+        if log["name"] == "gateway.failure.response" {
+            assert_eq!(request["span_id"], log["span_id"]);
         }
     }
     let text = format!("{logs:?} {spans:?}");
@@ -875,7 +853,6 @@ fn clients_only_resolve_public_labels_and_cannot_select_a_provider() {
 
 #[tokio::test(start_paused = true)]
 async fn task_upload_timeouts_keep_status_severity_and_deadline_attribution() {
-    use opentelemetry::logs::{AnyValue, Severity};
     for path in [
         "/v1/embeddings",
         "/v1/images/generations",
@@ -883,8 +860,8 @@ async fn task_upload_timeouts_keep_status_severity_and_deadline_attribution() {
         "/v1/audio/transcriptions",
     ] {
         for (body_ms, exchange_ms, status, severity, cause) in [
-            (5, 100, 408, Severity::Warn, "deadline.request_body"),
-            (100, 5, 504, Severity::Error, "deadline.exchange"),
+            (5, 100, 408, "WARN", "deadline.request_body"),
+            (100, 5, 504, "ERROR", "deadline.exchange"),
         ] {
             let mut gate = gateway(Limits {
                 concurrency: 1,
@@ -920,19 +897,17 @@ async fn task_upload_timeouts_keep_status_severity_and_deadline_attribution() {
             let response = response.await.unwrap();
             assert_eq!(response.status(), status);
             assert_eq!(gate.state.permits.available_permits(), 1);
-            let logs = exporter.get_emitted_logs().unwrap();
+            let logs = exporter.logs();
             assert_eq!(logs.len(), 1);
-            assert_eq!(logs[0].record.severity_number(), Some(severity));
+            assert_eq!(logs[0]["level"], severity);
             for (name, expected) in [
-                ("gateway.error.status_code", AnyValue::from(status as i64)),
-                ("error.type", AnyValue::from(cause)),
+                (
+                    "gateway.error.status_code",
+                    serde_json::Value::from(status as i64),
+                ),
+                ("error.type", serde_json::Value::from(cause)),
             ] {
-                assert!(
-                    logs[0]
-                        .record
-                        .attributes_iter()
-                        .any(|(key, value)| key.as_str() == name && value == &expected)
-                );
+                assert_eq!(logs[0]["attributes"][name], expected);
             }
             gate.shutdown();
         }
@@ -1080,7 +1055,7 @@ async fn normal_shutdown_is_not_reclassified_as_an_admission_error_by_middleware
         axum::body::to_bytes(response.into_body(), 65536)
             .await
             .unwrap();
-        assert!(exporter.get_emitted_logs().unwrap().is_empty());
+        assert!(exporter.logs().is_empty());
     }
 }
 
@@ -1115,22 +1090,13 @@ async fn standalone_admission_logs_closed_reasons_and_selected_error_status_with
             .await
             .unwrap();
     }
-    use opentelemetry::logs::AnyValue;
-    let logs = exporter.get_emitted_logs().unwrap();
+
+    let logs = exporter.logs();
     assert_eq!(logs.len(), 2);
     for (log, status) in logs.iter().zip([400, 404]) {
-        assert!(
-            log.record
-                .attributes_iter()
-                .any(|(key, value)| key.as_str() == "gateway.error.status_code"
-                    && *value == AnyValue::Int(status))
-        );
-        assert!(
-            log.record
-                .attributes_iter()
-                .any(|(key, value)| key.as_str() == "error.type"
-                    && *value != AnyValue::from("gateway.http_rejected"))
-        );
+        assert_eq!(log["attributes"]["gateway.error.status_code"], status);
+        assert_ne!(log["attributes"]["error.type"], "gateway.http_rejected");
+        assert!(log["attributes"]["error.type"].is_string());
     }
     let text = format!("{logs:?}");
     assert!(!text.contains("synthetic-private-prompt") && !text.contains("invalid JSON"));

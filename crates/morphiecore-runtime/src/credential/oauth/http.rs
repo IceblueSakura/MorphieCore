@@ -136,7 +136,7 @@ impl AuthHttp {
             tracing::Span::none()
         } else {
             tracing::info_span!(target: "morphiecore.credential", parent: &parent,
-                "credential.http", otel.kind = "client",
+                "credential.http",
                 http.response.status_code = tracing::field::Empty,
                 morphiecore.io.outcome = tracing::field::Empty)
         };

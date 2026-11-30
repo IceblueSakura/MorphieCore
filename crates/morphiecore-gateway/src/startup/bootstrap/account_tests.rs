@@ -448,10 +448,8 @@ async fn read_only_validation_checks_observation_configuration_without_creating_
     let root = boot.directory();
     let store = root.join("credentials");
     super::Bootstrap::validate(&root.join("gateway.json"), Some(&store), None).unwrap();
-    let collector = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    collector.set_nonblocking(true).unwrap();
-    let endpoint = format!("http://{}", collector.local_addr().unwrap());
-    let mut config = json!({"version":1,"auth_file":"auth.json","diagnostics":{"endpoint":endpoint,"private_bodies":true}});
+    let file = "private-diagnostics.jsonl";
+    let mut config = json!({"version":1,"auth_file":"auth.json","diagnostics":{"log_file":file,"private_bodies":true}});
     super::test_support::write_private(
         &root.join("gateway.json"),
         &serde_json::to_vec(&config).unwrap(),
@@ -459,15 +457,11 @@ async fn read_only_validation_checks_observation_configuration_without_creating_
     super::Bootstrap::validate(&root.join("gateway.json"), Some(&store), None).unwrap();
     let explanation =
         super::Bootstrap::explain(&root.join("gateway.json"), Some(&store), None).unwrap();
-    assert!(!explanation.to_string().contains(&endpoint));
-    assert!(
-        matches!(collector.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
-    );
+    assert!(!explanation.to_string().contains(file));
+    assert!(!root.join(file).exists());
     for invalid in [
-        json!({"endpoint":"file:///private/diagnostics"}),
-        json!({"endpoint":"https://user:password@example.invalid/v1/logs"}),
-        json!({"endpoint":"https://example.invalid/v1/logs?token=private"}),
-        json!({"endpoint":endpoint,"body_bytes":0}),
+        json!({"log_file":""}),
+        json!({"log_file":file,"body_bytes":0}),
     ] {
         config["diagnostics"] = invalid;
         super::test_support::write_private(

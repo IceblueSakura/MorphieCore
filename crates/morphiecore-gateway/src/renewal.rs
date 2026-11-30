@@ -3,10 +3,11 @@
 mod tests;
 use super::Gateway;
 use super::startup::credentials::RenewalAccount;
-use opentelemetry::logs::{AnyValue, Severity};
+use crate::diagnostics::Sink;
+use serde_json::Value;
 use tokio::time::{Instant, MissedTickBehavior};
+use tracing::Level;
 use tracing::{Dispatch, Instrument, Span, instrument::WithSubscriber};
-use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 struct RenewalTrace {
     span: Option<Span>,
@@ -19,7 +20,7 @@ impl RenewalTrace {
         let span = sink.map(|_| {
             tracing::dispatcher::with_default(&dispatch, || {
                 tracing::info_span!(target: "morphiecore.credential", parent: None,
-                    "gateway.credential.renewal", otel.kind = "internal")
+                    "gateway.credential.renewal", "morphiecore.outcome" = tracing::field::Empty)
             })
         });
         Self { span, dispatch }
@@ -28,8 +29,10 @@ impl RenewalTrace {
     fn finish(&mut self, outcome: &'static str) {
         if let Some(span) = self.span.take() {
             tracing::dispatcher::with_default(&self.dispatch, || {
-                span.set_attribute("morphiecore.outcome", outcome);
-                span.add_event("gateway.credential.caller_finished", vec![]);
+                span.record("morphiecore.outcome", outcome);
+                tracing::info!(name: "gateway.credential.caller_finished",
+                    target: "morphiecore.credential", parent: &span,
+                    { morphiecore.outcome = outcome }, "renewal caller ended");
                 drop(span);
             });
         }
@@ -111,16 +114,16 @@ impl Gateway {
                         use crate::credential::CredentialError as Error;
                         let (severity, code) = match failure {
                             Err(_) | Ok(Err(Error::Timeout)) => {
-                                (Severity::Warn, "oauth.renewal_timeout")
+                                (Level::WARN, "oauth.renewal_timeout")
                             }
                             Ok(Err(Error::Network | Error::Unreachable)) => {
-                                (Severity::Warn, "oauth.renewal_network")
+                                (Level::WARN, "oauth.renewal_network")
                             }
                             Ok(Err(Error::IdentityMismatch)) => {
-                                (Severity::Error, "oauth.identity_mismatch")
+                                (Level::ERROR, "oauth.identity_mismatch")
                             }
                             Ok(Err(Error::PersistenceUncertain | Error::Storage)) => {
-                                (Severity::Error, "oauth.persistence")
+                                (Level::ERROR, "oauth.persistence")
                             }
                             Ok(Err(
                                 Error::InvalidGrant
@@ -128,36 +131,29 @@ impl Gateway {
                                 | Error::GrantReused
                                 | Error::GrantRevoked
                                 | Error::LoginRequired,
-                            )) => (Severity::Error, "oauth.login_required"),
-                            Ok(Err(_)) => (Severity::Error, "oauth.renewal_rejected"),
+                            )) => (Level::ERROR, "oauth.login_required"),
+                            Ok(Err(_)) => (Level::ERROR, "oauth.renewal_rejected"),
                             Ok(Ok(_)) => unreachable!("successful renewal handled"),
                         };
                         if let Some(sink) = &self.state.diagnostics {
                             let mut attributes = vec![
-                                ("error.type".into(), AnyValue::from(code)),
-                                ("stage".into(), AnyValue::from("credential_renewal")),
-                                (
-                                    "profile".into(),
-                                    AnyValue::from(account.binding.profile().to_owned()),
-                                ),
+                                ("error.type", Value::from(code)),
+                                ("stage", Value::from("credential_renewal")),
+                                ("profile", Value::from(account.binding.profile().to_owned())),
                             ];
                             if let Some(provider) = &account.provider {
-                                attributes
-                                    .push(("provider".into(), AnyValue::from(provider.clone())));
+                                attributes.push(("provider", Value::from(provider.clone())));
                             }
                             if let Some(name) = &account.name {
-                                attributes.push(("account".into(), AnyValue::from(name.clone())));
+                                attributes.push(("account", Value::from(name.clone())));
                             }
-                            tracing::dispatcher::with_default(&trace.dispatch, || {
-                                trace.span.as_ref().expect("renewal span").in_scope(|| {
-                                    sink.emit(
-                                        "gateway.credential.failure",
-                                        severity,
-                                        attributes,
-                                        AnyValue::from(code),
-                                    );
-                                });
-                            });
+                            sink.emit(
+                                "gateway.credential.failure",
+                                severity,
+                                trace.span.as_ref().map(Sink::link).unwrap_or_default(),
+                                attributes,
+                                Value::Null,
+                            );
                         } else {
                             eprintln!(
                                 "OAuth automatic renewal failed; inspect morphiecore-auth status"

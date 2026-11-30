@@ -10,7 +10,26 @@ import time
 from drivers import (Child, NEXT, PROBE, TEXT, Pi, check, check_client_version,
                      environment, gateway_configuration, pi_configuration, shutdown_gateway)
 from recovery import State as RecoveryState, assert_profile, chat_events, server, text
-from telemetry import Collector, attribute
+
+
+def log_records(path):
+    try:
+        with path.open("rb") as file:
+            for line in file:
+                if line.endswith(b"\n"):
+                    yield json.loads(line)
+    except FileNotFoundError:
+        return
+
+
+def wait_for_retry(path):
+    deadline = time.monotonic() + 1.5
+    while time.monotonic() < deadline:
+        if any(r.get("name") == "gateway.failure"
+               and r["attributes"].get("retry.planned") is True for r in log_records(path)):
+            return
+        time.sleep(0.01)
+    raise RuntimeError("boundary_failure_not_observed")
 
 
 class State(RecoveryState):
@@ -88,10 +107,7 @@ def run(binary, env, root, work, origin, state):
             check(state.failure_sent.wait(timeout=5), "boundary_failure_not_sent")
             # Synchronize on the gateway's failed-attempt receipt, not a sleep
             # after the authority write (which can race upstream classification).
-            state.telemetry.wait(
-                lambda record: record.get("eventName") == "gateway.failure"
-                and attribute(record, "retry.planned") is True,
-                1.5, "boundary_failure_not_observed")
+            wait_for_retry(state.log_file)
             check(time.monotonic() - state.hints[0][0] < 2, "boundary_hint_elapsed_before_cancel")
             abort = client.submit("abort")
             acknowledged, terminals, settled = set(), [], False
@@ -137,11 +153,11 @@ def main():
     check_client_version(case, version)
     state = State(scenario)
     with ExitStack() as stack:
-        state.telemetry = stack.enter_context(Collector())
+        state.log_file = root / "events.jsonl"
         upstream = stack.enter_context(server(state, False))
         gateway_configuration(root, False, upstream, accounts=("primary", "secondary"),
             recovery={"recovery_timeout_ms": 5000, "transient_cooldown_ms": 60000},
-            diagnostics=state.telemetry.endpoint)
+            diagnostics=state.log_file)
         gateway = stack.enter_context(Child(
             [gateway_binary, "--config", str(root / "gateway.json")], env, work))
         try:
@@ -163,7 +179,7 @@ def main():
             raise
         finally:
             shutdown_gateway(gateway, failed=failed)
-        check(any(record.get("eventName") == "gateway.failure" for record in state.telemetry.records),
+        check(any(record.get("name") == "gateway.failure" for record in log_records(state.log_file)),
               "boundary_missing_failure_log")
     state.finish(identity)
     print(json.dumps({"case": case, "scenario": scenario, "version": version,

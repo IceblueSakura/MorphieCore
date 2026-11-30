@@ -217,9 +217,9 @@ async fn selected_target_never_changes_after_dispatch() {
         )
         .unwrap();
         let retry_signals = (status == 503).then(|| {
-            let (sink, logs, spans) = crate::diagnostics::Sink::memory_signals(LogLevel::Warn);
+            let (sink, records) = crate::diagnostics::Sink::memory_at(LogLevel::Warn);
             Arc::get_mut(&mut gateway.state).unwrap().diagnostics = Some(sink);
-            (logs, spans)
+            records
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -287,50 +287,34 @@ async fn selected_target_never_changes_after_dispatch() {
         assert_eq!(*calls.lock().unwrap(), expected_calls);
         gateway.shutdown();
         serving.await.unwrap();
-        if let Some((logs, spans)) = retry_signals {
-            use opentelemetry::KeyValue;
-            let spans = spans.get_finished_spans().unwrap();
+        if let Some(records) = retry_signals {
+            let spans = records.spans();
             let operation = spans
                 .iter()
-                .find(|span| span.name == "gateway.operation")
+                .find(|span| span["name"] == "gateway.operation")
                 .unwrap();
-            assert!(
-                operation
-                    .attributes
-                    .contains(&KeyValue::new("morphiecore.outcome", "complete"))
-            );
-            assert!(
-                operation
-                    .attributes
-                    .contains(&KeyValue::new("morphiecore.send_attempts", 2i64))
-            );
+            assert!(operation["attributes"]["morphiecore.outcome"] == "complete");
+            assert!(operation["attributes"]["morphiecore.send_attempts"] == 2);
             let [first, second] = spans
                 .iter()
-                .filter(|span| span.name == "gateway.attempt")
+                .filter(|span| span["name"] == "gateway.attempt")
                 .collect::<Vec<_>>()[..]
             else {
                 panic!("one attempt per observed send")
             };
-            let logs = logs.get_emitted_logs().unwrap();
+            let logs = records.logs();
             assert_eq!(logs.len(), 1);
-            assert_eq!(
-                logs[0].record.trace_context().unwrap().span_id,
-                first.span_context.span_id()
-            );
-            assert!(
-                first
-                    .attributes
-                    .contains(&KeyValue::new("morphiecore.retry.planned", true))
-            );
-            assert!(
-                second
-                    .attributes
-                    .contains(&KeyValue::new("morphiecore.outcome", "complete"))
-            );
+            assert_eq!(logs[0]["span_id"], first["span_id"]);
+            assert!(first["attributes"]["morphiecore.retry.planned"] == true);
+            assert!(second["attributes"]["morphiecore.outcome"] == "complete");
             for attempt in [first, second] {
-                assert_eq!(attempt.parent_span_id, operation.span_context.span_id());
-                assert!(spans.iter().any(|span| span.name == "gateway.upstream.http"
-                    && span.parent_span_id == attempt.span_context.span_id()));
+                assert_eq!(attempt["parent_span_id"], operation["span_id"]);
+                assert!(
+                    spans
+                        .iter()
+                        .any(|span| span["name"] == "gateway.upstream.http"
+                            && span["parent_span_id"] == attempt["span_id"])
+                );
             }
         }
         upstream.abort();

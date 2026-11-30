@@ -1,26 +1,19 @@
 //! HTTP observation owns neither transport policy nor semantic response validity.
 use super::Trace;
 use crate::transport::http::{HttpTransport, TransportError, UpstreamRequest};
-use opentelemetry::trace::Status;
 use std::time::Duration;
 use tracing::Span;
-use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 struct Exchange(Span);
 
 impl Exchange {
     fn finish(&mut self, outcome: &'static str, error: Option<TransportError>) {
         let span = std::mem::replace(&mut self.0, Span::none());
-        if let Some(dispatch) = span.with_subscriber(|(_, dispatch)| dispatch.clone()) {
-            tracing::dispatcher::with_default(&dispatch, || {
-                span.set_attribute("morphiecore.io.outcome", outcome);
-                if let Some(error) = error {
-                    span.set_attribute("error.type", error.code());
-                    span.set_status(Status::error(error.code()));
-                }
-                drop(span);
-            });
+        span.record("morphiecore.io.outcome", outcome);
+        if let Some(error) = error {
+            span.record("error.type", error.code());
         }
+        super::local::close_span(span);
     }
 }
 
@@ -86,12 +79,13 @@ impl Trace {
         let mut exchange = Exchange(self.sink.as_ref().map_or_else(Span::none, |sink| {
             tracing::dispatcher::with_default(&sink.dispatch(), || {
                 tracing::info_span!(target: "morphiecore.transport", parent: self.current_span(),
-                    "gateway.upstream.http", otel.kind = "client")
+                    "gateway.upstream.http", "morphiecore.io.outcome" = tracing::field::Empty,
+                    "error.type" = tracing::field::Empty, "http.response.status_code" = tracing::field::Empty)
             })
         }));
         match request.await {
             Ok(inner) => {
-                exchange.0.set_attribute(
+                exchange.0.record(
                     "http.response.status_code",
                     i64::from(inner.status().as_u16()),
                 );

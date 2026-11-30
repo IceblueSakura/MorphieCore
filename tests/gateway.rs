@@ -6,7 +6,7 @@ pub(crate) use morphiecore_test_harness::{
 };
 pub(crate) use morphiecore_test_support::{
     chat_profile as chat_wire, filesystem, messages_stream, messages_wire,
-    responses_profile as responses_wire, telemetry, tokenplan_audio as native_audio,
+    responses_profile as responses_wire, tokenplan_audio as native_audio,
 };
 
 #[path = "gateway/anthropic.rs"]
