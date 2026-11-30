@@ -330,8 +330,7 @@ impl ResponseDelivery {
                 if let StreamEvent::ItemStarted { item, kind, .. } = event
                     && context.fidelity.response_item_id(*item).is_none()
                 {
-                    let id = delivery_item_id(
-                        &self.envelope.public_label,
+                    let id = self.envelope.item_id(
                         context.metadata.required_id()?,
                         *item,
                         if matches!(kind, ItemKind::Message { .. }) {

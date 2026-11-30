@@ -47,6 +47,37 @@ fn incomplete_native_tool_arguments_keep_prefixes_in_json_stream_and_history() {
 }
 
 #[test]
+fn generated_item_namespace_is_shared_without_reusing_a_stale_response_id() {
+    use crate::semantic::task::generation::ItemId;
+    let delivery = ResponseDelivery::new(
+        ClientAdapter::openai(
+            GenerationCodec::new(GenerationApi::Responses, Dialect::Standard, None),
+            TargetContract::full(),
+        ),
+        "public",
+        Default::default(),
+        Default::default(),
+        Obfuscation::Disabled,
+        true,
+    );
+    let envelope = delivery.envelope;
+    let opening = "cabc2a093bf65f5a80a86b4e4be479f4307b17401e55d5fb25536f7c1a4b8917";
+    let late = "5caa7fd273bdc9a112e46592e6947454c2c2551c33df3a8b3e1c6690a6279549";
+    assert_eq!(
+        envelope.item_id("opening", ItemId::new(1), "msg"),
+        format!("msg_1_{opening}")
+    );
+    assert_eq!(
+        envelope.item_id("opening", ItemId::new(2), "item"),
+        format!("item_2_{opening}")
+    );
+    assert_eq!(
+        envelope.item_id("late", ItemId::new(1), "msg"),
+        format!("msg_1_{late}")
+    );
+}
+
+#[test]
 fn completed_reasoning_is_not_rehashed_for_unrelated_text_batches() {
     use crate::{
         protocol::fidelity::REASONING_FINGERPRINT_BYTES,

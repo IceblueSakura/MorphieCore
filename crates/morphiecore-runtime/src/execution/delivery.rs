@@ -23,32 +23,26 @@ use crate::{
 };
 pub use coalescing::DeltaCoalescing;
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
+use std::{
+    fmt::Write as _,
+    sync::{Arc, OnceLock},
+};
 pub use stream::PreparedEvents;
 use stream::StreamDelivery;
 
 /// Outgoing carrier identity, not an upstream item fact or replay credential.
 /// Local decoder counters restart for every response; a history can contain many.
-fn delivery_item_id(
-    model: &str,
-    response: &str,
-    owner: crate::semantic::task::generation::ItemId,
-    prefix: &str,
-) -> String {
+fn item_namespace(model: &str, response: &str) -> String {
     let mut hash = Sha256::new();
     for value in [model, response] {
         hash.update((value.len() as u64).to_le_bytes());
         hash.update(value.as_bytes());
     }
-    let digest: String = hash
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    format!(
-        "{}_{digest}",
-        crate::protocol::fidelity::generated_item_id(owner, prefix)
-    )
+    let mut digest = String::with_capacity(64);
+    for byte in hash.finalize() {
+        write!(digest, "{byte:02x}").expect("writing to String");
+    }
+    digest
 }
 
 fn response_id() -> Result<String, AttemptError> {
@@ -92,9 +86,33 @@ struct Envelope {
     public_label: String,
     native_created: Option<serde_json::Number>,
     generated_id: Option<String>,
+    item_namespace: OnceLock<(String, String)>,
     presentation: Option<Arc<crate::protocol::GenerationDelivery>>,
     input_estimate: u64,
     request_settings_present: [bool; 3],
+}
+
+impl Envelope {
+    fn item_id(
+        &self,
+        response: &str,
+        owner: crate::semantic::task::generation::ItemId,
+        prefix: &str,
+    ) -> String {
+        let (cached_response, digest) = self.item_namespace.get_or_init(|| {
+            (
+                response.to_owned(),
+                item_namespace(&self.public_label, response),
+            )
+        });
+        let base = crate::protocol::fidelity::generated_item_id(owner, prefix);
+        if cached_response == response {
+            format!("{base}_{digest}")
+        } else {
+            // Preserve the current carrier identity if later metadata changes it.
+            format!("{base}_{}", item_namespace(&self.public_label, response))
+        }
+    }
 }
 
 struct Projection {
@@ -170,6 +188,7 @@ impl ResponseDelivery {
                     .ok()
                     .map(|time| time.as_secs().into()),
                 generated_id: None,
+                item_namespace: OnceLock::new(),
                 presentation: None,
                 input_estimate: 0,
                 request_settings_present: [false; 3],
@@ -350,8 +369,7 @@ impl ResponseDelivery {
                 if decoded.fidelity.response_item_id(*owner).is_none() {
                     decoded.fidelity.record_response_item_id(
                         *owner,
-                        &delivery_item_id(
-                            &self.envelope.public_label,
+                        &self.envelope.item_id(
                             decoded.metadata.required_id()?,
                             *owner,
                             if matches!(item, Item::Message(_) | Item::Instruction(_)) {
