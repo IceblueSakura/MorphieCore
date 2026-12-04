@@ -189,7 +189,7 @@ An empty array is no positive declaration, not a global statement about the nati
 
 Do not combine domains into an unsupported cross-product.
 
-Pi Responses needs inline PNG/JPEG/WebP/GIF with explicit `auto` at both placements; user-image support alone is insufficient.
+Pi Responses emits inline images with explicit `auto`. The MorphieCore Pi extension uses the `user` domain to advertise attachments and retains both placements' MIME evidence for requests. User-image support does not authorize images in tool results.
 
 Audio/video/document inputs and non-text output are not assessed by this runtime view.
 

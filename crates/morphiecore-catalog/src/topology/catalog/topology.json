@@ -16,7 +16,8 @@
         "reject_disabled_reasoning": true,
         "allowed_effort": ["low", "medium", "high", "xhigh", "max"],
         "context_window_tokens": 1050000,
-        "maximum_input_tokens": 922000
+        "maximum_input_tokens": 922000,
+        "maximum_output_tokens": 128000
       }
     },
     {

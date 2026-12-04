@@ -35,6 +35,7 @@ def main():
         "hy4": ["opencode-go-chat"],
         "mimo-v2.6-flash": ["opencode-go-mimo-flash-chat"],
         "mimo-v2.6-pro": ["opencode-go-mimo-pro-chat", "xiaomi-responses"],
+        "gpt-6.2-sol": ["openai-sol-responses"],
         "gpt-6-luna": ["openai-luna-responses"],
         "minicpm5-1b": ["modelbest-minicpm5-1b-chat"],
         "minicpm5-2b": ["modelbest-minicpm5-2b-chat"],
@@ -102,18 +103,18 @@ def main():
             override = policy["modelOverrides"].get(model, {})
             window = min(window, override.get("contextWindow", window))
             output = limits["max_output_tokens"] or override.get("maxTokens", policy["maxTokens"])
-            image_domains = generation["input"]["image"]
-            image = all(any(
-                domain["placement"] == placement and domain["source"] == "inline"
+            image = any(
+                domain["placement"] == "user" and domain["source"] == "inline"
                 and domain["detail"] == "auto"
                 and domain["state"] in ("faithful", "approved_adaptation")
-                and {"image/png", "image/jpeg", "image/webp", "image/gif"}
-                    <= set(domain.get("mime_types", []))
-                for domain in image_domains
-            ) for placement in ("user", "tool_result"))
+                and domain.get("mime_types")
+                for domain in generation["input"]["image"]
+            )
             expected[model] = {"contextWindow": window,
                                "maxTokens": min(output, override.get("maxTokens", output), window),
                                "input": ["text", "image"] if image else ["text"]}
+        check(expected["gpt-6.2-sol"] == {"contextWindow": 1050000, "maxTokens": 128000,
+                                         "input": ["text", "image"]}, "sol_discovered_vision_and_capacity")
         private_json(root / "expected.json", expected)
         private_json(root / "policy.json", {"morphiecore": policy})
         env["PI_EXTENSIONS_CONFIG"] = str(root / "policy.json")

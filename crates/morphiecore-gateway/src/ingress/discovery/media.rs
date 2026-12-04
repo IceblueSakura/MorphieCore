@@ -108,6 +108,9 @@ impl ImageCase {
                     image["detail"] = json!("auto");
                 }
                 value["input"] = if self.tool_result {
+                    // Exercise a declared function, so targets that require a tool owner
+                    // assess the image carrier rather than rejecting unrelated history.
+                    value["tools"] = json!([{"type":"function","name":"inspect","strict":false}]);
                     json!([
                         {"role":"user","content":"Inspect the tool image."},
                         {"type":"function_call","call_id":"image_call","name":"inspect","arguments":"{}"},

@@ -215,6 +215,42 @@ async fn siwc_quota_event_keeps_its_failure_class_before_response_created() {
 }
 
 #[tokio::test]
+async fn chatgpt_siwc_discovery_advertises_inline_tool_result_images() {
+    let boot = Fixture::with_oauth(
+        service(),
+        json!({"models":{"gpt-6.2-sol":{"candidates":[{"binding":"chatgpt-responses"}]}}}),
+        "chatgpt",
+        "synthetic",
+    )
+    .unwrap();
+    let descriptor: Value = serde_json::from_slice(boot.text_model_json("gpt-6.2-sol")).unwrap();
+    let responses = descriptor["data"]["interfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|interface| interface["protocol"] == "responses")
+        .unwrap();
+    let images = responses["generation"]["input"]["image"]
+        .as_array()
+        .unwrap();
+    let domain = images.iter().find(|domain| {
+        domain["placement"] == "tool_result"
+            && domain["source"] == "inline"
+            && domain["detail"] == "auto"
+    });
+    assert_eq!(
+        domain.and_then(|domain| domain.get("mime_types")),
+        Some(&json!([
+            "image/png",
+            "image/jpeg",
+            "image/webp",
+            "image/gif"
+        ])),
+        "the discovery probe must use tool history admissible to SIWC: {images:?}"
+    );
+}
+
+#[tokio::test]
 async fn chatgpt_siwc_admits_default_functions_unqualified_custom_call_replay() {
     let calls = Arc::new(Mutex::new(0usize));
     let observed_call_names = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
