@@ -52,15 +52,25 @@ dated ID still sends the native `deepseek-flash` alias; it is not an immutable
 upstream snapshot guarantee. ModelBest's hosted values take precedence over weight
 configuration sizes; its `max_output_tokens:0` is not a usable positive maximum.
 
-Unknown service facts stay unknown: TokenPlan Qwen/GLM, native Xiaomi and Zhipu
-context abbreviations, NVIDIA Responses context, and heterogeneous OpenRouter
-GLM Flash capacities are not filled from another service. In particular,
+Unknown service facts stay unknown: exact TokenPlan GLM and native Zhipu
+context, NVIDIA hosted context, and heterogeneous OpenRouter GLM Flash
+capacities are not filled from another service. In particular,
 [GLM Flash router endpoints](https://openrouter.ai/api/v1/models/z-ai/glm-5.3-flash/endpoints)
 publish different context values; the largest advertised value is not route-common.
 Qwen's input maxima depend on thinking mode.
 
+### Follow-up binding declarations
+
+| Binding family | Context / output tokens | Evidence |
+|---|---|---|
+| DashScope and TokenPlan `qwen3.8-flash`, `qwen3.8-max` | 1,000,000 / 131,072 | [Flash](https://help.aliyun.com/en/model-studio/qwen3-8-flash), [Max](https://help.aliyun.com/en/model-studio/qwen3-8-max), and the [Token Plan integration](https://help.aliyun.com/en/model-studio/opencode) |
+| TokenPlan `qwen4-max` | 1,000,000 / 262,144 | [Production model](https://help.aliyun.com/en/model-studio/qwen4-max) and Token Plan integration; the output value includes thinking in enabled mode |
+| Native Xiaomi MiMo V2.6 Pro, Flash, and Pro UltraSpeed | 1,048,576 / 131,072 | [Xiaomi directory](https://platform.xiaomimimo.com/api/v1/models), [Chat](https://mimo.mi.com/docs/api/chat/openai-api), and [Responses](https://mimo.mi.com/docs/api/chat/responses); none declares an independent input ceiling |
+| DashScope GLM-5.3/Prime; native Zhipu GLM-5.3/Flash | DashScope context unchanged; native exact context unknown / 131,072 | [DashScope GLM](https://help.aliyun.com/en/model-studio/glm-5-3), [Prime parity](https://help.aliyun.com/en/model-studio/prime-mode), and the [Zhipu Responses schema](https://docs.bigmodel.cn/openapi/openapi-responses.json) |
+| OpenRouter `step-5` | 1,000,000 / 64,000 | Conservative bounds shared by the [published Step 5 endpoints](https://openrouter.ai/api/v1/models/stepfun/step-5/endpoints), not the larger top-provider values |
+
 Catalog declarations and candidate configuration keep context, input and output
-independent. Output maxima below do not change service defaults.
+independent. Output maxima do not change service defaults.
 A common route value requires a comparable declaration on every candidate;
 one unknown candidate keeps it null. Trusted deployment configuration may narrow
 a known declaration or supply an unknown one. An upstream-model, origin or path

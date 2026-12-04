@@ -55,6 +55,53 @@ fn request(settings: GenerationSettings) -> Request {
     .unwrap()
 }
 #[test]
+fn qualified_bailian_responses_keeps_tool_result_images_in_place() {
+    let wire = json!({
+        "model":"qwen3.8-flash",
+        "tools":[{"type":"function","name":"inspect","description":"Inspect an image","strict":false}],
+        "input":[
+            {"role":"user","content":"Inspect the image"},
+            {"type":"function_call","name":"inspect","call_id":"call_image","arguments":"{}"},
+            {"type":"function_call_output","call_id":"call_image","output":[
+                {"type":"input_text","text":"Result"},
+                {"type":"input_image","image_url":"data:image/png;base64,AQID","detail":"auto"}
+            ]}
+        ]
+    });
+    let decode = |body: &Value| {
+        client(GenerationApi::Responses)
+            .decode_client_request(body.to_string().as_bytes())
+            .unwrap()
+    };
+    let target = native(GenerationApi::Responses);
+    let contract = TargetContract::full();
+    let admitted = decode(&wire);
+    let rendered = target
+        .encode_request(&admitted, "qwen3.8-flash", &contract)
+        .unwrap();
+    assert_eq!(
+        rendered["input"][2],
+        json!({"type":"function_call_output","call_id":"call_image","output":[
+            {"type":"input_text","text":"Result"},
+            {"type":"input_image","image_url":"data:image/png;base64,AQID"}
+        ]})
+    );
+    assert!(
+        target
+            .encode_request(&admitted, "unqualified-model", &contract)
+            .is_err()
+    );
+    let mut file_result = wire;
+    file_result["input"][2]["output"][1] =
+        json!({"type":"input_file","file_url":"https://example.invalid/document.pdf"});
+    assert!(
+        target
+            .encode_request(&decode(&file_result), "qwen3.8-flash", &contract)
+            .is_err()
+    );
+}
+
+#[test]
 fn native_chat_controls_have_independent_input_and_output_oracles_without_defaults() {
     let wire = json!({"model":"qwen3.8-flash","messages":[{"role":"user","content":"go"}],
             "max_completion_tokens":64,"temperature":0.6,"top_k":40,

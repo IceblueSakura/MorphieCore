@@ -273,28 +273,25 @@ mod candidates {
         };
         assert_eq!(
             representable(GenerationProtocol::OpenAiResponses),
-            [false, false]
+            [true, true]
         );
-        // Model image support does not create a Bailian function-output media carrier.
-        // Its current implementation is string-only; documented arrays need separate integration.
         // Standard Chat has no tool-result media carrier, so Chat targets reject it.
         assert_eq!(
             representable(GenerationProtocol::OpenAiChat),
             [false, false]
         );
-        let text_only = topology.model("qwen3.8-flash").unwrap();
+        let text_only = topology.model("glm-5.3").unwrap();
         // Isolate the model image limit from the independent tool-output carrier limit.
         let request = GenerationCodec::new(GenerationApi::Responses, Dialect::Standard, None)
             .decode_client_request(
                 &serde_json::to_vec(&json!({
-                    "model":"qwen3.8-flash",
+                    "model":"glm-5.3",
                     "input":[{"role":"user","content":[
                         {"type":"input_image","image_url":"data:image/png;base64,AQID"}]}]
                 }))
                 .unwrap(),
             )
             .unwrap();
-        morphiecore::execution::admit(text_only, &request).unwrap();
         for endpoint in topology.route_endpoints(&text_only.route) {
             assert_eq!(
                 morphiecore::execution::plan::representable(endpoint, &request)

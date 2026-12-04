@@ -119,6 +119,7 @@ struct ApiPolicy {
     text_only: bool,
     reject_required_tools: bool,
     reject_forced_while_thinking: bool,
+    image_tool_results: bool,
 }
 const STANDARD_API: ApiPolicy = ApiPolicy {
     effort: None,
@@ -126,6 +127,7 @@ const STANDARD_API: ApiPolicy = ApiPolicy {
     text_only: false,
     reject_required_tools: false,
     reject_forced_while_thinking: false,
+    image_tool_results: false,
 };
 
 #[derive(Clone, Copy)]
@@ -155,6 +157,7 @@ const QWEN: Model = Model {
         effort: Some(&QWEN_FLASH),
         total_ceiling: true,
         reject_forced_while_thinking: true,
+        image_tool_results: true,
         ..STANDARD_API
     },
     sampling: SamplingValues::minimum_temperature_while_thinking(0.6),
@@ -201,7 +204,10 @@ fn model(name: &str) -> Model {
             };
             Model {
                 chat: api,
-                responses: api,
+                responses: ApiPolicy {
+                    image_tool_results: true,
+                    ..api
+                },
                 ..UNKNOWN
             }
         }
@@ -265,6 +271,7 @@ pub(crate) fn request_policy(name: &str, profile: GenerationApi) -> ModelRequest
         text_output_only: api.text_only,
         reject_required_tools: api.reject_required_tools,
         reject_forced_tools_while_thinking: api.reject_forced_while_thinking,
+        image_tool_results: api.image_tool_results,
         reply_only_ceiling_while_thinking: profile == GenerationApi::Responses
             && !name.is_empty()
             && !api.total_ceiling,

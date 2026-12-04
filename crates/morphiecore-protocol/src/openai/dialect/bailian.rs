@@ -413,10 +413,10 @@ pub(in crate::openai) fn check_semantic(
                 Item::ToolCall(c) if !c.context.is_direct() => {
                     return Err(CodecError::Unsupported(CarrierReason::Unavailable));
                 }
-                Item::ToolResult(result) => {
-                    if !result.output.is_text_only() {
-                        return Err(CodecError::Unsupported(CarrierReason::Unavailable));
-                    }
+                Item::ToolResult(result)
+                    if !responses_tool_output(&result.output, policy.image_tool_results) =>
+                {
+                    return Err(CodecError::Unsupported(CarrierReason::Unavailable));
                 }
                 Item::Message(m) if m.phase.is_some() => {
                     return Err(CodecError::Unsupported(CarrierReason::Unavailable));
@@ -437,6 +437,20 @@ pub(in crate::openai) fn check_semantic(
         }
     }
     Ok(())
+}
+
+/// The Responses function-output array carries text and images, not other media.
+/// https://help.aliyun.com/en/model-studio/qwen-api-via-openai-responses
+pub(crate) fn responses_tool_output(output: &ToolOutput, image_tool_results: bool) -> bool {
+    output.is_text_only()
+        || image_tool_results
+            && matches!(output, ToolOutput::Parts(parts) if parts.iter().all(|part| matches!(
+                &part.content,
+                InputPart::Text(_) | InputPart::Resource(ResourceUse {
+                    description: ResourceDescription::Image { .. },
+                    ..
+                })
+            )))
 }
 
 /// Shared lowering preserves strictness only for a qualified model/API pair.

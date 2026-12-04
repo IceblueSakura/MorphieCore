@@ -44,7 +44,6 @@ def main():
         "gemini-4-hydrogen": ["google-gemini-4-hydrogen-interactions"],
         "qwen4-max": ["tokenplan-qwen4-responses"],
         "kimi-k3.1-pro": ["dashscope-kimi-chat"],
-        # A known native capacity must not fill an unknown subscription candidate.
         "qwen3.8-flash": ["dashscope-flash-responses", "aliyun-tokenplan-cn-responses"],
     }
     private_json(root / "models.json", {"version": 1, "models": {
@@ -77,10 +76,13 @@ def main():
         check(rows["gemini-4-hydrogen"]["token_limits"]["context_window_tokens"] == 1048576
               and rows["gemini-4-hydrogen"]["token_limits"]["max_input_tokens"] is None,
               "unified_context_window_is_not_input_capacity")
-        check(rows["qwen3.8-flash"]["token_limits"]["context_window_tokens"] is None,
-              "unknown_candidate_is_not_native_capacity")
-        check(rows["mimo-v2.6-pro"]["token_limits"]["max_output_tokens"] is None,
-              "unknown_candidate_is_not_go_output_capacity")
+        check(rows["mimo-v2.6-pro"]["token_limits"]["context_window_tokens"] == 1048576
+              and rows["mimo-v2.6-pro"]["token_limits"]["max_output_tokens"] == 131072,
+              "mixed_mimo_common_window_and_output_limit")
+        check(any(domain["placement"] == "tool_result" and domain["source"] == "inline"
+                  and domain["detail"] == "auto" and "image/png" in domain.get("mime_types", ())
+                  for domain in rows["qwen3.8-flash"]["input"]["image"]),
+              "qwen_flash_discovered_tool_image_domain")
         for model, levels in [("hy4", ["high"]),
                               ("minimax-m3.1-flash", ["low", "medium", "high", "xhigh", "max"])]:
             check(rows[model]["reasoning"]["effort"]["reasoning"]["values"] == levels,
@@ -115,6 +117,10 @@ def main():
                                "input": ["text", "image"] if image else ["text"]}
         check(expected["gpt-6.2-sol"] == {"contextWindow": 1050000, "maxTokens": 128000,
                                          "input": ["text", "image"]}, "sol_discovered_vision_and_capacity")
+        check(expected["qwen3.8-flash"] == {"contextWindow": 1000000, "maxTokens": 131072,
+                                          "input": ["text", "image"]}, "qwen_flash_discovered_vision_and_capacity")
+        check(expected["qwen4-max"] == {"contextWindow": 1000000, "maxTokens": 262144,
+                                       "input": ["text", "image"]}, "qwen4_output_not_capped_by_context_fallback")
         private_json(root / "expected.json", expected)
         private_json(root / "policy.json", {"morphiecore": policy})
         env["PI_EXTENSIONS_CONFIG"] = str(root / "policy.json")

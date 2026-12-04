@@ -137,6 +137,7 @@ pub struct ModelRequestPolicy {
     pub text_output_only: bool,
     pub reject_required_tools: bool,
     pub reject_forced_tools_while_thinking: bool,
+    pub image_tool_results: bool,
     pub reply_only_ceiling_while_thinking: bool,
     pub function_strictness: Option<Disposition>,
 }

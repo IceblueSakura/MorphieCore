@@ -83,16 +83,16 @@ fn output_ceiling_does_not_leak_to_another_binding_for_the_same_model() {
             .iter()
             .find(|b| b.endpoint_prefix == prefix)
             .unwrap();
-        assert_eq!(binding.canonical_model, "mimo-v2.6-pro");
+        assert_eq!(binding.canonical_model, "glm-5.3");
         let endpoint = binding.endpoint(protocol).unwrap();
         let prepared = prepare(&endpoint, &binding.provider(), &secret, &request).unwrap();
         serde_json::from_slice::<Value>(&prepared.body).unwrap()
     };
+    assert_eq!(wire("zhipu", OpenAiResponses)["max_output_tokens"], 131072);
     assert_eq!(
-        wire("opencode-go-mimo-pro", OpenAiChat)["max_tokens"],
-        131072
+        wire("tokenplan-glm", OpenAiResponses)["max_output_tokens"],
+        500000
     );
-    assert_eq!(wire("xiaomi", OpenAiResponses)["max_output_tokens"], 500000);
     assert_eq!(request, before);
 }
 
