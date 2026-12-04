@@ -54,18 +54,14 @@ for (const [id, { contextWindow, maxTokens, input }] of Object.entries(expected)
   assert.equal(model.contextWindow, contextWindow, `registry context ${id}`);
   assert.equal(model.maxTokens, maxTokens, `registry output ${id}`);
   assert.deepEqual(model.input, input, `registry image carriage ${id}`);
+  if (["minimax-m4", "glm-5.4", "step-5"].includes(id)) {
+    assert.equal(model.reasoning, true, `OpenRouter thinking available ${id}`);
+    assert.equal(model.thinkingLevelMap.medium, "medium", `OpenRouter medium effort ${id}`);
+  }
   if (id.toLowerCase().includes("minicpm")) {
     assert.equal(model.reasoning, true, `thinking available ${id}`);
     assert.equal(model.thinkingLevelMap.off, "none", `thinking off ${id}`);
     assert.equal(model.thinkingLevelMap.medium, "medium", `thinking on ${id}`);
-  }
-  if (id === "hy4" || id === "minimax-m3.1-flash") {
-    assert.equal(model.reasoning, true, `Go thinking available ${id}`);
-    assert.equal(model.thinkingLevelMap.high, "high", `Go native high ${id}`);
-    if (id === "hy4") {
-      assert.equal(model.thinkingLevelMap.off, "none", "HY4 thinking off");
-      assert.equal(model.thinkingLevelMap.medium, null, "HY4 aliases hidden");
-    }
   }
   const { session } = await createAgentSession({ cwd: directory, agentDir, modelRuntime: runtime,
     model, settingsManager, resourceLoader: resources, noTools: "all",

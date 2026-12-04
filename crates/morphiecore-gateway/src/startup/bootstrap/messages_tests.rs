@@ -23,7 +23,7 @@ fn native_response_binding_activates_only_when_listed() {
     let haiku = "claude-haiku-5-5";
     let boot = Fixture::new(
         service(),
-        selected_models(&["minimax-m3.1-flash"], &["opencode-go"]),
+        selected_models(&["mimo-v2.6-flash"], &["opencode-go"]),
         &credentials,
     )
     .unwrap();

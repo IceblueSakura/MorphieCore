@@ -1058,10 +1058,10 @@ async fn representative_dialects_preserve_text_and_tool_workflows() {
         "xiaomi",
         "deepseek",
         "dashscope-flash",
-        "openrouter-step",
+        "openrouter-step-5",
         "nvidia",
-        "modelbest-minicpm5-1b",
-        "opencode-go",
+        "modelbest-minicpm5-15b-a2.5b",
+        "opencode-go-mimo-flash",
         "zhipu",
     ] {
         let entry = api_key_bindings()

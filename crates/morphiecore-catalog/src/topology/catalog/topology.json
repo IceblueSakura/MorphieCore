@@ -77,33 +77,20 @@
       }
     },
     {
-      "provider": "opencode-go",
-      "dialect": "open_code_go",
-      "endpoint_prefix": "opencode-go-minimax",
-      "model": "minimax-m3.1-flash",
-      "canonical_model": "minimax-m3.1-flash",
-      "upstream": "minimax-m3.1-flash",
+      "provider": "openrouter",
+      "dialect": "open_router",
+      "endpoint_prefix": "openrouter-minimax-m4",
+      "model": "minimax-m4",
+      "canonical_model": "minimax-m4",
+      "upstream": "minimax/minimax-m4",
       "protocols": ["open_ai_chat"],
       "effort_mappings": [],
-      "reasoning_history": [["open_ai_chat", "accepted"]],
+      "reasoning_history": [],
       "public_slice": "canonical",
       "endpoint_slice": "canonical",
-      "wire_overrides": [
-        [
-          "open_ai_chat",
-          {
-            "reject_reasoning_controls": false,
-            "chat_video_url": true,
-            "auto_tool_choice_only": true,
-            "reasoning_alias": false
-          }
-        ]
-      ],
       "limits": {
-        "reject_disabled_reasoning": true,
-        "allowed_effort": ["low", "medium", "high", "xhigh", "max"],
         "context_window_tokens": 1000000,
-        "maximum_output_tokens": 512000
+        "maximum_output_tokens": 524288
       }
     },
     {
@@ -376,49 +363,17 @@
     {
       "provider": "modelbest",
       "dialect": "model_best",
-      "endpoint_prefix": "modelbest-minicpm5-1b",
-      "model": "minicpm5-1b",
-      "canonical_model": "minicpm5-1b",
-      "upstream": "MiniCPM5-1B",
+      "endpoint_prefix": "modelbest-minicpm5-15b-a2.5b",
+      "model": "minicpm5-15b-a2.5b",
+      "canonical_model": "minicpm5-15b-a2.5b",
+      "upstream": "MiniCPM5-15B-A2.5B",
       "protocols": ["open_ai_chat"],
       "effort_mappings": [],
       "reasoning_history": [],
       "public_slice": "canonical",
       "endpoint_slice": "canonical",
-      "wire_overrides": [
-        [
-          "open_ai_chat",
-          {
-            "reasoning_alias": false
-          }
-        ]
-      ],
       "limits": {
-        "context_window_tokens": 128000
-      }
-    },
-    {
-      "provider": "modelbest",
-      "dialect": "model_best",
-      "endpoint_prefix": "modelbest-minicpm5-2b",
-      "model": "minicpm5-2b",
-      "canonical_model": "minicpm5-2b",
-      "upstream": "MiniCPM5-2B",
-      "protocols": ["open_ai_chat"],
-      "effort_mappings": [],
-      "reasoning_history": [],
-      "public_slice": "canonical",
-      "endpoint_slice": "canonical",
-      "wire_overrides": [
-        [
-          "open_ai_chat",
-          {
-            "reasoning_alias": false
-          }
-        ]
-      ],
-      "limits": {
-        "context_window_tokens": 128000
+        "context_window_tokens": 512000
       }
     },
     {
@@ -454,31 +409,20 @@
       }
     },
     {
-      "provider": "opencode-go",
-      "dialect": "open_code_go",
-      "endpoint_prefix": "opencode-go",
-      "model": "hy4",
-      "canonical_model": "hy4",
-      "upstream": "hy4",
+      "provider": "openrouter",
+      "dialect": "open_router",
+      "endpoint_prefix": "openrouter-glm-5.4",
+      "model": "glm-5.4",
+      "canonical_model": "glm-5.4",
+      "upstream": "z-ai/glm-5.4",
       "protocols": ["open_ai_chat"],
       "effort_mappings": [],
-      "reasoning_history": [["open_ai_chat", "accepted"]],
+      "reasoning_history": [],
       "public_slice": "canonical",
       "endpoint_slice": "canonical",
-      "wire_overrides": [
-        [
-          "open_ai_chat",
-          {
-            "reject_reasoning_controls": false,
-            "reasoning_alias": false
-          }
-        ]
-      ],
       "limits": {
-        "allowed_effort": ["high"],
         "context_window_tokens": 1048576,
-        "maximum_input_tokens": 983010,
-        "maximum_output_tokens": 65536
+        "maximum_output_tokens": 131072
       }
     },
     {
@@ -557,23 +501,6 @@
         "context_window_tokens": 1050000,
         "maximum_input_tokens": 922000,
         "maximum_output_tokens": 128000
-      }
-    },
-    {
-      "provider": "openrouter",
-      "dialect": "open_router",
-      "endpoint_prefix": "openrouter-step",
-      "model": "step-5-preview",
-      "canonical_model": "step-5-preview",
-      "upstream": "stepfun/step-5-preview",
-      "protocols": ["open_ai_responses", "open_ai_chat"],
-      "effort_mappings": [],
-      "reasoning_history": [["open_ai_chat", "accepted"], ["open_ai_responses", "accepted"]],
-      "public_slice": "canonical",
-      "endpoint_slice": "canonical",
-      "limits": {
-        "reject_disabled_reasoning": true,
-        "allowed_effort": ["low", "medium", "high"]
       }
     },
     {
@@ -705,13 +632,13 @@
   ],
   "google": [
     {
-      "model": "gemini-4-argon",
-      "upstream": "gemini-4-argon",
-      "released_at": 1791849600,
+      "model": "gemini-4-carbon",
+      "upstream": "gemini-4-carbon",
+      "released_at": 1794268800,
       "developer": "Google",
       "provider": "google",
       "scope_effort": {
-        "rule": "google.gemini-4-argon.response-effort-to-thinking.v1",
+        "rule": "google.gemini-4-carbon.response-effort-to-thinking.v1",
         "from": "response",
         "to": "reasoning",
         "levels": [["low", "low"], ["medium", "medium"], ["high", "high"]]
@@ -738,25 +665,6 @@
       "limits": {
         "reject_disabled_reasoning": true,
         "allowed_effort": ["low", "medium", "high", "xhigh"],
-        "context_window_tokens": 1048576,
-        "maximum_output_tokens": 65536
-      }
-    },
-    {
-      "model": "gemini-4-carbon",
-      "upstream": "gemini-4-carbon",
-      "released_at": 1794268800,
-      "developer": "Google",
-      "provider": "google",
-      "scope_effort": {
-        "rule": "google.gemini-4-carbon.response-effort-to-thinking.v1",
-        "from": "response",
-        "to": "reasoning",
-        "levels": [["low", "low"], ["medium", "medium"], ["high", "high"]]
-      },
-      "limits": {
-        "reject_disabled_reasoning": true,
-        "allowed_effort": ["low", "medium", "high"],
         "context_window_tokens": 1048576,
         "maximum_output_tokens": 65536
       }
@@ -986,14 +894,14 @@
       "video": false
     },
     {
-      "id": "minimax-m3.1-flash",
+      "id": "minimax-m4",
       "images": true,
       "files": false,
       "strict_tools": false,
-      "released_at": 1792368000,
+      "released_at": 1796256000,
       "developer": "MiniMax",
       "custom_tools": false,
-      "video": true
+      "video": false
     },
     {
       "id": "kimi-k3.1-pro",
@@ -1106,21 +1014,11 @@
       "video": false
     },
     {
-      "id": "minicpm5-1b",
+      "id": "minicpm5-15b-a2.5b",
       "images": false,
       "files": false,
       "strict_tools": false,
-      "released_at": 1779148800,
-      "developer": "ModelBest",
-      "custom_tools": false,
-      "video": false
-    },
-    {
-      "id": "minicpm5-2b",
-      "images": false,
-      "files": false,
-      "strict_tools": false,
-      "released_at": 1788739200,
+      "released_at": 1796256000,
       "developer": "ModelBest",
       "custom_tools": false,
       "video": false
@@ -1146,12 +1044,12 @@
       "video": true
     },
     {
-      "id": "hy4",
+      "id": "glm-5.4",
       "images": true,
       "files": false,
       "strict_tools": false,
-      "released_at": 1793750400,
-      "developer": "Tencent",
+      "released_at": 1796169600,
+      "developer": "Zhipu AI",
       "custom_tools": false,
       "video": false
     },
@@ -1204,16 +1102,6 @@
       "developer": "StepFun",
       "custom_tools": false,
       "video": false
-    },
-    {
-      "id": "step-5-preview",
-      "images": true,
-      "files": false,
-      "strict_tools": false,
-      "released_at": 1789862400,
-      "developer": "StepFun",
-      "custom_tools": false,
-      "video": true
     }
   ],
   "effort_mappings": [

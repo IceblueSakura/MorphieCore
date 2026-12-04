@@ -113,7 +113,6 @@ SIWC (`chatgpt`) and `grok` run stateless Responses streams (`store: false`), de
 
 ### OpenCode Go controls
 
-- HY4 and MiniMax M3.1 Flash bind native service effort domains on Chat with `generation.project-effort.v1` fallback; HY4 retains standard thinking-off while MiniMax's always-thinking contract rejects explicit off and restricts `tool_choice` to auto.
 - **Go Messages top-level composition:** Rejects root `anyOf`, `allOf`, and `oneOf` in tool parameter schemas (including inline definitions and no-call requests) cleanly pre-dispatch while leaving nested compositions untouched.
 
 ## ModelBest MiniCPM
@@ -121,6 +120,8 @@ SIWC (`chatgpt`) and `grok` run stateless Responses streams (`store: false`), de
 ### Hosted MiniCPM Chat
 
 MiniCPM bindings map explicit thinking activation via `chat_template_kwargs.enable_thinking` (positive reasoning effort also activates thinking while retaining `reasoning_effort`; omitted keeps the model default). Readable response history normalizes both `reasoning_content` (MiniCPM5) and `reasoning` (MiniCPM-V 4.7) into one typed reasoning owner across JSON and SSE.
+
+ModelBest Chat reports serving-weight versions in a branch of `metadata`. The upstream decoder drops the provider's weight report and keeps ordinary Chat metadata under its existing string-value contract.
 
 ## OpenRouter
 

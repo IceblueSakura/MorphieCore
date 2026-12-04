@@ -20,7 +20,7 @@ def main():
     with Child([binary, "--version"], env, root) as process:
         version = process.wait(timeout=5).decode().strip()
     check_client_version(case, version)
-    domains = ["deepseek", "google", "opencode-go", "modelbest",
+    domains = ["deepseek", "google", "opencode-go", "openrouter", "modelbest",
                "aliyun-dashscope-cn", "aliyun-tokenplan-cn", "openai", "xiaomi"]
     private_json(root / "accounts.json", {"version": 1, "providers": {
         domain: {"accounts": [{"name": "primary", "enabled": True,
@@ -31,14 +31,14 @@ def main():
     bindings = {
         "deepseek-v4.1-flash-1017": ["deepseek-responses"],
         "claude-haiku-5-5": ["opencode-go-haiku-messages"],
-        "minimax-m3.1-flash": ["opencode-go-minimax-chat"],
-        "hy4": ["opencode-go-chat"],
+        "minimax-m4": ["openrouter-minimax-m4-chat"],
+        "glm-5.4": ["openrouter-glm-5.4-chat"],
+        "step-5": ["openrouter-step-5-chat"],
         "mimo-v2.6-flash": ["opencode-go-mimo-flash-chat"],
         "mimo-v2.6-pro": ["opencode-go-mimo-pro-chat", "xiaomi-responses"],
         "gpt-6.2-sol": ["openai-sol-responses"],
         "gpt-6-luna": ["openai-luna-responses"],
-        "minicpm5-1b": ["modelbest-minicpm5-1b-chat"],
-        "minicpm5-2b": ["modelbest-minicpm5-2b-chat"],
+        "minicpm5-15b-a2.5b": ["modelbest-minicpm5-15b-a2.5b-chat"],
         "MiniCPM-V-4.7-1B": ["modelbest-minicpm-v-4.7-1b-chat"],
         "MiniCPM-V-4.7-35B-A3B": ["modelbest-minicpm-v-4.7-35b-a3b-chat"],
         "gemini-4-hydrogen": ["google-gemini-4-hydrogen-interactions"],
@@ -83,10 +83,6 @@ def main():
                   and domain["detail"] == "auto" and "image/png" in domain.get("mime_types", ())
                   for domain in rows["qwen3.8-flash"]["input"]["image"]),
               "qwen_flash_discovered_tool_image_domain")
-        for model, levels in [("hy4", ["high"]),
-                              ("minimax-m3.1-flash", ["low", "medium", "high", "xhigh", "max"])]:
-            check(rows[model]["reasoning"]["effort"]["reasoning"]["values"] == levels,
-                  "go_native_effort_domain")
         for model in bindings:
             if "minicpm" in model.lower():
                 reasoning = rows[model]["reasoning"]
@@ -97,7 +93,7 @@ def main():
         policy = {"baseUrl": f"http://127.0.0.1:{port}", "protocols": ["responses"],
                   "contextWindow": 131072, "maxTokens": 2048, "timeoutSeconds": 5,
                   "modelOverrides": {"MiniCPM-V-4.7-1B": {"contextWindow": 200000},
-                                     "hy4": {"maxTokens": 48000}}}
+                                     "glm-5.4": {"maxTokens": 48000}}}
         expected = {}
         for model, generation in rows.items():
             limits = generation["token_limits"]
@@ -121,6 +117,13 @@ def main():
                                           "input": ["text", "image"]}, "qwen_flash_discovered_vision_and_capacity")
         check(expected["qwen4-max"] == {"contextWindow": 1000000, "maxTokens": 262144,
                                        "input": ["text", "image"]}, "qwen4_output_not_capped_by_context_fallback")
+        check(expected["minimax-m4"] == {"contextWindow": 1000000, "maxTokens": 524288,
+                                         "input": ["text", "image"]}, "openrouter_m4_vision_and_capacity")
+        check(rows["glm-5.4"]["token_limits"]["max_output_tokens"] == 131072
+              and expected["glm-5.4"] == {"contextWindow": 1048576, "maxTokens": 48000,
+                                          "input": ["text", "image"]}, "openrouter_glm_endpoint_limit_and_override")
+        check(expected["minicpm5-15b-a2.5b"] == {"contextWindow": 512000, "maxTokens": 2048,
+                                               "input": ["text"]}, "minicpm5_endpoint_output_unknown")
         private_json(root / "expected.json", expected)
         private_json(root / "policy.json", {"morphiecore": policy})
         env["PI_EXTENSIONS_CONFIG"] = str(root / "policy.json")

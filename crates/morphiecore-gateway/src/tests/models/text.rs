@@ -668,7 +668,7 @@ fn text_reasoning_uses_source_scopes_and_never_advertises_noop_activation_or_def
         json!({
             "state":"approved_adaptation","values":["low","medium","high"],
             "compatibility_values":["xhigh","max"],
-            "rules":["google.gemini-4-argon.response-effort-to-thinking.v1"]
+            "rules":["google.gemini-4-carbon.response-effort-to-thinking.v1"]
         })
     );
     assert_eq!(

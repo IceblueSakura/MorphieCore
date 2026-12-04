@@ -13,6 +13,7 @@ Sources reviewed on 2026-11-13. The compiled catalog owns model availability and
   - [Kimi K3.1 Pro](#kimi-k31-pro)
   - [TokenPlan](#tokenplan)
 - [One DeepSeek entry](#one-deepseek-entry)
+- [December model refresh](#december-model-refresh)
 
 ## OpenAI Terra and SIWC
 
@@ -25,6 +26,8 @@ The [SIWC model/inference contract](https://developers.openai.com/siwc/token-sha
 ## OpenCode Go
 
 Primary sources: [public model directory](https://opencode.ai/inference/go/v1/models), [native endpoints](https://opencode.ai/docs/console/go/#endpoints) and [translated harness endpoints](https://opencode.ai/docs/console/harnesses/#base-urls).
+
+The model entries in the following historical snapshot were retired; see the [December refresh](#december-model-refresh).
 
 The selected native models use Chat Completions at `/inference/go/openai/v1/chat/completions`. Messages uses `/inference/go/anthropic/v1/messages`; the documented Responses translation uses `/inference/go/openai/v1/responses`. Translation availability does not add unselected model/protocol bindings.
 
@@ -115,3 +118,16 @@ Public `deepseek-v4.1-flash-1017`, canonical/upstream `deepseek-flash`, source r
 Account API-root overrides continue appending operation suffixes; no implicit prefix repair or alternate-path retry is introduced.
 
 A source discrepancy remains scoped: the strict guide excludes `minLength`, but the beta endpoints accepted a strict schema containing it. Acceptance alone does not establish enforcement. Existing strict-schema validation is retained; no schema rewriting, forced strictness or expanded strict guarantee is inferred from this observation.
+
+## December model refresh
+
+The 2026-12-04 refresh retires `gemini-4-argon` ahead of [Google's deprecation](https://ai.google.dev/gemini-api/docs/deprecations); `gemini-4-carbon` keeps its own identity. OpenCode Go `minimax-m3.1-flash` and `hy4` are removed without aliases. OpenRouter removed the `stepfun/step-5-preview` endpoints (404); select the separate stable `step-5` ID and `openrouter-step-5-chat` binding in deployment configuration. The ModelBest `minicpm5-1b` and `minicpm5-2b` bindings are replaced by the separately released `minicpm5-15b-a2.5b`, not redirected.
+
+| Public ID | Native Chat model | Context / maximum output tokens | Hosted evidence |
+|---|---|---|---|
+| `step-5` | `stepfun/step-5` | 1,000,000 / 64,000 | [OpenRouter endpoints](https://openrouter.ai/api/v1/models/stepfun/step-5/endpoints) |
+| `minimax-m4` | `minimax/minimax-m4` | 1,000,000 / 524,288 | [OpenRouter endpoints](https://openrouter.ai/api/v1/models/minimax/minimax-m4/endpoints) |
+| `glm-5.4` | `z-ai/glm-5.4` | 1,048,576 / 131,072 | [OpenRouter endpoints](https://openrouter.ai/api/v1/models/z-ai/glm-5.4/endpoints); lowest declared output ceiling across the unpinned route |
+| `minicpm5-15b-a2.5b` | `MiniCPM5-15B-A2.5B` | 512,000 / unknown | [ModelBest directory](https://platform.modelbest.cn/api/models) reports `max_output_tokens:0`, not a positive limit; [developer release](https://github.com/OpenBMB/MiniCPM#-changelog) |
+
+The three OpenRouter Chat bindings carry text and user images, including via downstream Responses. They do not advertise Chat tool-result images or video. Native OpenRouter Responses streaming remains [unqualified](../roadmap/unscheduled-issues.md#content-and-client-qualification). ModelBest's new Chat binding carries text and supports the hosted thinking control; its self-hosted weight configuration is not a hosted capacity source.

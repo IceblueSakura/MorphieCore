@@ -203,8 +203,8 @@ fn bootstrap_is_loopback_and_requires_explicit_auth_and_provider_keys() {
 
 #[test]
 fn responses_chat_bridge_is_explicit_and_replaces_not_falls_back_to_native_responses() {
-    let model = "step-5-preview";
-    let binding = "openrouter-step-chat";
+    let model = "step-5";
+    let binding = "openrouter-step-5-chat";
     let config = serde_json::json!({"models":{model:{"candidates":[{"binding":binding}]}}});
     let credentials = [(
         "openrouter",
@@ -717,8 +717,8 @@ fn configured_accounts_preserve_order_targets_limits_and_replay_isolation() {
     write_private(&models_file, br#"{"models":{},"models":{}}"#);
     assert!(Bootstrap::from_files(&gateway_file, &store).is_err());
 
-    let replay_model = "step-5-preview";
-    let replay_binding = "openrouter-step-responses";
+    let replay_model = "glm-5.3-flash";
+    let replay_binding = "openrouter-glm-5.3-flash-responses";
     account_config["providers"]["openrouter"]["accounts"][0]["base_url"] =
         serde_json::json!("https://primary.example/first/v1");
     account_config["providers"]["openrouter"]["accounts"][1]["base_url"] =
@@ -857,7 +857,7 @@ fn configured_accounts_preserve_order_targets_limits_and_replay_isolation() {
         let (rule, input, output, preset) = evidence[0];
         assert_eq!(
             rule.as_str(),
-            "google.gemini-4-argon.response-effort-to-thinking.v1"
+            "google.gemini-4-carbon.response-effort-to-thinking.v1"
         );
         assert_eq!(
             input.effort.as_ref(),
@@ -999,7 +999,7 @@ fn configured_accounts_preserve_order_targets_limits_and_replay_isolation() {
         .unwrap();
     assert!(
         scoped_rules.contains(&"generation.project-effort.v1")
-            && !scoped_rules.contains(&"google.gemini-4-argon.response-effort-to-thinking.v1"),
+            && !scoped_rules.contains(&"google.gemini-4-carbon.response-effort-to-thinking.v1"),
         "an explicit numeric policy replaces, rather than chains with, the scope policy"
     );
     models["models"][google.model]["thinking_tokens"]["medium"] = serde_json::json!(5000);

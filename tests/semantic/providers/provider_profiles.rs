@@ -115,72 +115,6 @@ fn deepseek_responses_omits_unsupported_summary_and_encrypted_output_controls() 
 }
 
 #[test]
-fn go_standard_effort_controls_survive_model_scoped_projection() {
-    use morphiecore::{
-        semantic::context::ConversationContext,
-        topology::{GenerationProtocol, catalog::api_key_bindings},
-    };
-    for (prefix, protocol, levels, supports_off) in [
-        (
-            "opencode-go",
-            GenerationProtocol::OpenAiChat,
-            vec![("high", "high"), ("medium", "high")],
-            true,
-        ),
-        (
-            "opencode-go-minimax",
-            GenerationProtocol::OpenAiChat,
-            vec![("low", "low"), ("max", "max")],
-            false,
-        ),
-    ] {
-        let endpoint = api_key_bindings()
-            .iter()
-            .find(|b| b.endpoint_prefix == prefix)
-            .unwrap()
-            .endpoint(protocol)
-            .unwrap();
-        for api in [GenerationApi::Chat, GenerationApi::Responses] {
-            for (input, expected) in std::iter::once((None, None))
-                .chain(supports_off.then_some((Some("none"), Some("none"))))
-                .chain(levels.iter().map(|&(a, b)| (Some(a), Some(b))))
-            {
-                let mut body = match api {
-                    GenerationApi::Chat => {
-                        json!({"model":"public","messages":[{"role":"user","content":"go"}]})
-                    }
-                    GenerationApi::Responses => json!({"model":"public","input":"go"}),
-                };
-                if let Some(effort) = input {
-                    match api {
-                        GenerationApi::Chat => body["reasoning_effort"] = json!(effort),
-                        GenerationApi::Responses => body["reasoning"] = json!({"effort":effort}),
-                    }
-                }
-                let mut source = GenerationCodec::new(api, Dialect::Standard, None)
-                    .decode_client_request(&serde_json::to_vec(&body).unwrap())
-                    .unwrap();
-                source.conversation =
-                    Some(ConversationContext::independent_request("synthetic-go").unwrap());
-                let before = source.clone();
-                let (wire, rules) = endpoint.encode_request_with_rules(&source).unwrap();
-                let actual = if protocol == GenerationProtocol::OpenAiChat {
-                    wire.get("reasoning_effort")
-                } else {
-                    wire.get("reasoning").and_then(|r| r.get("effort"))
-                };
-                assert_eq!(actual, expected.map(|s| json!(s)).as_ref());
-                assert_eq!(
-                    rules.contains(&"generation.project-effort.v1"),
-                    input != expected
-                );
-                assert_eq!(source, before);
-            }
-        }
-    }
-}
-
-#[test]
 fn deepseek_chat_rejects_schema_and_thinking_forcing_without_restricting_responses() {
     use morphiecore::{
         protocol::{ConversionCause, conversion::generation::RepresentationError},
@@ -1111,7 +1045,7 @@ fn unversioned_readable_views_are_closed_and_never_restore_deleted_reasoning() {
     stream.push(&json!({"id":"c1","object":"chat.completion.chunk","model":"m","created":1,"choices":[],"usage":source["usage"]})).unwrap();
     stream.done().unwrap();
     assert_eq!(stream.materialize().unwrap().semantic, decoded.semantic);
-    let history = json!({"model":"hy4","messages":[source["choices"][0]["message"],{"role":"user","content":"next"}],"max_tokens":37});
+    let history = json!({"model":"synthetic-go-model","messages":[source["choices"][0]["message"],{"role":"user","content":"next"}],"max_tokens":37});
     let mut request = provider
         .decode_request(history.to_string().as_bytes())
         .unwrap();
@@ -1126,7 +1060,7 @@ fn unversioned_readable_views_are_closed_and_never_restore_deleted_reasoning() {
     reason.parts[0].1 = ReasoningContent::Text(Text::new("replacement", "reasoning", 256).unwrap());
     request.task.semantic = request.task.semantic.clone().with_items(items).unwrap();
     let changed = provider
-        .encode_request(&request, "hy4", &Contract::full())
+        .encode_request(&request, "synthetic-go-model", &Contract::full())
         .unwrap();
     assert_eq!(changed["messages"][0]["reasoning"], "replacement");
     assert!(changed["messages"][0].get("reasoning_details").is_none());
@@ -1141,7 +1075,7 @@ fn unversioned_readable_views_are_closed_and_never_restore_deleted_reasoning() {
         .retain_items(|_, i| !matches!(i, Item::Reasoning(_)))
         .unwrap();
     let deleted = provider
-        .encode_request(&request, "hy4", &Contract::full())
+        .encode_request(&request, "synthetic-go-model", &Contract::full())
         .unwrap();
     assert!(deleted["messages"][0].get("reasoning").is_none());
     assert!(deleted["messages"][0].get("reasoning_details").is_none());

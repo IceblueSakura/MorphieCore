@@ -740,7 +740,7 @@ fn opencode_go_projects_neutral_conversations_independently_of_cache_groups() {
     use morphiecore::semantic::context::ConversationContext;
     let topology = catalog::default_topology().unwrap();
     let endpoint = topology
-        .endpoint(&EndpointId::new("opencode-go-chat").unwrap())
+        .endpoint(&EndpointId::new("opencode-go-mimo-flash-chat").unwrap())
         .unwrap();
     let provider = providers::opencode_go();
     let client = GenerationCodec::new(GenerationApi::Chat, Dialect::MorphieCore, None);
@@ -767,7 +767,7 @@ fn opencode_go_projects_neutral_conversations_independently_of_cache_groups() {
             "e23057785e022471a99de0c9051856d3",
         ),
     ] {
-        let mut body = json!({"model":"hy4","messages":[{"role":"user","content":"keep"}],"max_completion_tokens":37});
+        let mut body = json!({"model":"mimo-v2.6-flash","messages":[{"role":"user","content":"keep"}],"max_completion_tokens":37});
         if let Some(key) = key {
             body["prompt_cache_key"] = json!(key);
         }
@@ -812,8 +812,7 @@ fn opencode_go_projects_neutral_conversations_independently_of_cache_groups() {
         assert_eq!(request, original);
         assert!(!format!("{prepared:?}").contains("synthetic-conversation"));
         let plan = morphiecore::execution::ExecutionPlan::for_request(&topology, &request).unwrap();
-        assert_eq!(plan.candidates.len(), 1);
-        assert_eq!(plan.candidates[0].endpoint_id, endpoint.id);
+        assert!(plan.candidates.iter().any(|c| c.endpoint_id == endpoint.id));
         let mut streaming = request.clone();
         streaming.delivery.stream = Some(true);
         let streamed = prepare(endpoint, &provider, &secret, &streaming).unwrap();
@@ -824,16 +823,20 @@ fn opencode_go_projects_neutral_conversations_independently_of_cache_groups() {
         );
     }
     let missing = client
-        .decode_request(br#"{"model":"hy4","messages":[{"role":"user","content":"keep"}]}"#)
+        .decode_request(
+            br#"{"model":"mimo-v2.6-flash","messages":[{"role":"user","content":"keep"}]}"#,
+        )
         .unwrap();
     assert!(prepare(endpoint, &provider, &secret, &missing).is_err());
-    assert!(morphiecore::execution::ExecutionPlan::for_request(&topology, &missing).is_err());
-    let unsupported = client.decode_request(br#"{"model":"hy4","session_id":"conversation-\u2603","messages":[{"role":"user","content":"keep"}]}"#).unwrap();
+    assert!(morphiecore::execution::plan::representable(endpoint, &missing).is_err());
+    let unsupported = client.decode_request(br#"{"model":"mimo-v2.6-flash","session_id":"conversation-\u2603","messages":[{"role":"user","content":"keep"}]}"#).unwrap();
     assert!(prepare(endpoint, &provider, &secret, &unsupported).is_err());
-    assert!(morphiecore::execution::ExecutionPlan::for_request(&topology, &unsupported).is_err());
+    assert!(morphiecore::execution::plan::representable(endpoint, &unsupported).is_err());
     assert!(
         client
-            .decode_request(br#"{"model":"hy4","session_id":"x\r\nInjected: yes","messages":[]}"#)
+            .decode_request(
+                br#"{"model":"mimo-v2.6-flash","session_id":"x\r\nInjected: yes","messages":[]}"#
+            )
             .is_err()
     );
 }
@@ -842,11 +845,11 @@ fn opencode_go_projects_neutral_conversations_independently_of_cache_groups() {
 fn router_request_policy_remains_fixed_for_non_openai_models() {
     let topology = catalog::default_topology().unwrap();
     let endpoint = topology
-        .endpoint(&EndpointId::new("openrouter-step-responses").unwrap())
+        .endpoint(&EndpointId::new("openrouter-glm-5.3-flash-responses").unwrap())
         .unwrap();
     let client = GenerationCodec::new(GenerationApi::Responses, Dialect::MorphieCore, None);
     let request = client
-        .decode_request(br#"{"model":"step-5-preview","input":"hello","stream":true}"#)
+        .decode_request(br#"{"model":"glm-5.3-flash","input":"hello","stream":true}"#)
         .unwrap();
     let prepared = prepare(
         endpoint,
@@ -856,12 +859,12 @@ fn router_request_policy_remains_fixed_for_non_openai_models() {
     )
     .unwrap();
     let wire: Value = serde_json::from_slice(&prepared.body).unwrap();
-    assert_eq!(wire["model"], "stepfun/step-5-preview");
+    assert_eq!(wire["model"], "z-ai/glm-5.3-flash");
     assert_eq!(wire["provider"], json!({"require_parameters":true}));
     assert_eq!(prepared.origin, "https://openrouter.ai");
     assert_eq!(prepared.path, "/api/v1/responses");
     assert!(client.decode_request(
-        br#"{"model":"step-5-preview","input":"hello","provider":{"require_parameters":false,"order":["untrusted"]}}"#,
+        br#"{"model":"glm-5.3-flash","input":"hello","provider":{"require_parameters":false,"order":["untrusted"]}}"#,
     ).is_err());
 }
 
@@ -926,8 +929,16 @@ fn luna_platform_and_subscription_keep_separate_native_contracts() {
 fn auto_only_targets_reject_forced_tool_selection_instead_of_ignoring_it() {
     use morphiecore::semantic::context::ConversationContext;
     let topology = catalog::default_topology().unwrap();
-    let id = "opencode-go-minimax-chat";
-    let endpoint = topology.endpoint(&EndpointId::new(id).unwrap()).unwrap();
+    let id = EndpointId::new("opencode-go-mimo-flash-chat").unwrap();
+    let mut endpoint = topology.endpoint(&id).unwrap().clone();
+    endpoint
+        .representation
+        .openai_mut()
+        .unwrap()
+        .adaptation
+        .rules
+        .request
+        .auto_tool_choice_only = true;
     let mut request = standard(GenerationApi::Responses)
         .decode_request(
             br#"{"model":"m","input":"go","tools":[{"type":"function","name":"read",
@@ -937,7 +948,7 @@ fn auto_only_targets_reject_forced_tool_selection_instead_of_ignoring_it() {
         .unwrap();
     request.conversation = Some(ConversationContext::conversation("synthetic-auto-only").unwrap());
     assert_eq!(
-        morphiecore::execution::plan::representable(endpoint, &request)
+        morphiecore::execution::plan::representable(&endpoint, &request)
             .unwrap_err()
             .code(),
         "admission.tool_choice"

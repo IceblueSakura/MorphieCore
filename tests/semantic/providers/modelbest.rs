@@ -120,10 +120,7 @@ fn modelbest_tool_history_uses_the_hosted_models_reasoning_field() {
              "tool_calls":[{"id":"call","type":"function","function":{"name":"lookup","arguments":"{}"}}]},
             {"role":"tool","tool_call_id":"call","content":"Cedar-73"}]
     })).unwrap()).unwrap();
-    for (id, field) in [
-        ("minicpm5-1b", "reasoning_content"),
-        ("MiniCPM-V-4.7-1B", "reasoning"),
-    ] {
+    for id in ["minicpm5-15b-a2.5b", "MiniCPM-V-4.7-1B"] {
         let binding = morphiecore::topology::catalog::api_key_bindings()
             .iter()
             .find(|binding| binding.model == id)
@@ -132,11 +129,35 @@ fn modelbest_tool_history_uses_the_hosted_models_reasoning_field() {
             .endpoint(morphiecore::topology::GenerationProtocol::OpenAiChat)
             .unwrap();
         let (wire, _) = endpoint.encode_request_with_rules(&source).unwrap();
-        assert_eq!(wire["messages"][1][field], "thought");
+        assert_eq!(wire["messages"][1]["reasoning"], "thought");
         assert_eq!(wire["messages"][1]["tool_calls"][0]["id"], "call");
         assert_eq!(wire["messages"][2]["tool_call_id"], "call");
         assert_eq!(wire["chat_template_kwargs"]["enable_thinking"], true);
     }
+}
+
+#[test]
+fn modelbest_weight_report_does_not_replace_chat_metadata() {
+    let wire = json!({"id":"r","object":"chat.completion","model":"m","created":1,
+        "choices":[{"index":0,"message":{"role":"assistant","content":"pong"},"finish_reason":"stop"}],
+        "metadata":{"weight_version":"v1","weight_versions":[{"version":"v1","start":0,"end":5}],
+                    "tag":"keep"}});
+    let source = provider()
+        .decode_response(&serde_json::to_vec(&wire).unwrap())
+        .unwrap();
+    let mut expected = wire.clone();
+    expected["metadata"] = json!({"tag":"keep"});
+    let standard = GenerationCodec::new(GenerationApi::Chat, Dialect::Standard, None);
+    let decoded = standard
+        .decode_response(&serde_json::to_vec(&expected).unwrap())
+        .unwrap();
+    assert_eq!(source.metadata.context, decoded.metadata.context);
+    assert_eq!(source.semantic, decoded.semantic);
+    assert!(
+        standard
+            .decode_response(&wire.to_string().into_bytes())
+            .is_err()
+    );
 }
 
 #[test]

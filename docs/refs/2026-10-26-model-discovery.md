@@ -30,7 +30,7 @@ subtracting output, and input plus output never creates a new context fact.
 | `deepseek-v4.1-flash-1017` / native DeepSeek | 1,048,576 | Unknown | Loader-mediated native directory, `context_window`; [model-list definition](https://api-docs.deepseek.com/api/list-models.md), [alias/version relationship](https://api-docs.deepseek.com/quick_start/pricing.md) |
 | `claude-haiku-5-5` / OpenCode Go | 1,000,000 | Unknown | [Go service directory](https://opencode.ai/inference/go/v1/models), `limit.context` |
 | `mimo-v2.6-flash`, `mimo-v2.6-pro` / OpenCode Go | 1,048,576 | Unknown | Same Go directory |
-| `minicpm5-1b`, `minicpm5-2b` / ModelBest | 128,000 | Unknown | [Hosted service directory](https://platform.modelbest.cn/api/models), `context_window`; [API service](https://github.com/OpenBMB/MiniCPM-V/blob/main/docs/api.md) |
+| `minicpm5-1b`, `minicpm5-2b` / ModelBest (retired) | 128,000 | Unknown | [Hosted service directory](https://platform.modelbest.cn/api/models), `context_window`; [API service](https://github.com/OpenBMB/MiniCPM-V/blob/main/docs/api.md) |
 | `MiniCPM-V-4.7-1B`, `MiniCPM-V-4.7-35B-A3B` / ModelBest | 256,000 | Unknown | Same hosted directory |
 | `qwen3.8-max`, `qwen3.8-flash` / DashScope | 1,000,000 | Mode-dependent; not seeded | [Max](https://help.aliyun.com/zh/model-studio/qwen3-8-max), [Flash](https://help.aliyun.com/zh/model-studio/qwen3-8-flash) |
 | `glm-5.3`, `glm-5.3-prime` / DashScope | 1,048,576 | 1,048,576 | [GLM service table](https://help.aliyun.com/zh/model-studio/glm-5-3); [Prime retains base limits](https://help.aliyun.com/zh/model-studio/prime-mode) |

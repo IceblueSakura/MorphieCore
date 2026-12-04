@@ -29,6 +29,7 @@ async fn installed_case(script: &str, case: &str, variable: &str, arguments: &[&
             "deepseek",
             "google",
             "opencode-go",
+            "openrouter",
             "modelbest",
             "aliyun-dashscope-cn",
             "aliyun-tokenplan-cn",

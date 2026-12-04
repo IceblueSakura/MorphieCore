@@ -48,6 +48,19 @@ pub(in crate::openai) fn decode(
             "metrics",
         ],
     )?;
+    // ModelBest can report serving-weight provenance under the same key as
+    // Chat request metadata. Drop only that diagnostic, not echoed user metadata.
+    if matches!(direction, DecodeDirection::Upstream)
+        && let Some(metadata) = root.get_mut("metadata").and_then(Value::as_object_mut)
+        && metadata.get("weight_version").is_some_and(Value::is_string)
+        && metadata.get("weight_versions").is_some_and(Value::is_array)
+    {
+        metadata.shift_remove("weight_version");
+        metadata.shift_remove("weight_versions");
+        if metadata.is_empty() {
+            root.shift_remove("metadata");
+        }
+    }
     if let Some(choices) = root.get_mut("choices").and_then(Value::as_array_mut) {
         for choice in choices {
             if let Some(choice) = choice.as_object_mut() {

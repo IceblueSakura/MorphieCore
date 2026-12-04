@@ -192,7 +192,7 @@ fn completed_reasoning_is_not_rehashed_for_unrelated_text_batches() {
 fn late_chat_reasoning_identity_keeps_published_and_retained_aliases() {
     let endpoint = crate::topology::catalog::api_key_bindings()
         .iter()
-        .find(|binding| binding.endpoint_prefix == "openrouter-step")
+        .find(|binding| binding.endpoint_prefix == "openrouter-step-5")
         .unwrap()
         .endpoint(crate::topology::GenerationProtocol::OpenAiChat)
         .unwrap();
