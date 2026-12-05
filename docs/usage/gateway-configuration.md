@@ -88,7 +88,7 @@ Replace **each** Agent-key placeholder with an independently generated high-entr
 | `proxy` | Outbound proxy URL (or `null`) |
 | `routing` | Global affinity, pre-dispatch wait and downstream retry-hint policy |
 | `oauth` | Global credential-maintenance timing |
-| `delivery` | Total request deadline, FFmpeg executable (`ffmpeg`), and text batching (`delta_coalescing`) |
+| `delivery` | Total request deadline, FFmpeg executable (`ffmpeg`), and streaming delta batching (`delta_coalescing`) |
 | `resources` | Concurrent exchanges, request/response body budgets and upload deadline |
 | `diagnostics` | Optional local JSONL destination, timeline mode and private-body policy; see [Failure diagnostics](#failure-diagnostics) |
 
@@ -237,13 +237,13 @@ Choose a dedicated private `state_dir` outside the credential store and version 
 
 ### Delta coalescing
 
-Text-delta coalescing defaults to `{"max_delay_ms": 50, "max_pending_bytes": 16384}` under `gateway.json.delivery.delta_coalescing`; omit to enable, override both required fields (`1–100` ms, `1024–1048576` bytes), or set `null` to disable (in Rust embedding, configure `Limits::delta_coalescing`). Non-streaming (`stream: false`) requests bypass the coalescing buffer.
+Delta coalescing defaults to `{"max_delay_ms": 50, "max_pending_bytes": 16384}` under `gateway.json.delivery.delta_coalescing`; omit to enable, override both required fields (`1–100` ms, `1024–1048576` bytes), or set `null` to disable (in Rust embedding, configure `Limits::delta_coalescing`). Non-streaming (`stream: false`) requests bypass the coalescing buffer.
 
-Only compatible adjacent nonempty text deltas merge; the first content batch is not intentionally delayed, and a fixed deadline flushes pending text during silence. The byte bound accounts for retained context and encoded text allowances rather than RSS. See the [coalescing contract](../architecture/runtime-and-routing.md#optional-delta-coalescing) for flush barriers and cancellation behavior.
+The byte bound accounts for retained context and encoded fragment allowances rather than RSS. See the [coalescing contract](../architecture/runtime-and-routing.md#optional-delta-coalescing) for eligible fragments, flush barriers, and cancellation behavior.
 
 #### Choosing a window
 
-Size the window from eligible text-delta arrival cadence rather than RTT or token rate alone: try `100` ms when fewer SSE frames matter more than interactivity, `10–20` ms for low-latency UI updates, or keep `50` ms / `16 KiB` unless measured burst or context bypass justifies tuning. Proxy compression already deduplicates repeated envelopes, so coalescing savings reduce framing/delivery work rather than compounding compression ratios linearly. Benchmark using the [controlled timing gate](../development.md#reverse-proxy-delivery-gate).
+Size the window from eligible delta arrival cadence rather than RTT or token rate alone: try `100` ms when fewer SSE frames matter more than interactivity, `10–20` ms for low-latency UI updates, or keep `50` ms / `16 KiB` unless measured burst or context bypass justifies tuning. Proxy compression already deduplicates repeated envelopes, so coalescing savings reduce framing/delivery work rather than compounding compression ratios linearly. Benchmark using the [controlled timing gate](../development.md#reverse-proxy-delivery-gate).
 
 ### Private failure context
 

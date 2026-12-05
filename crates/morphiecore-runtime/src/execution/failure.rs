@@ -222,6 +222,7 @@ fn sse_code(e: &SseError) -> &'static str {
     match e {
         SseError::Http => "sse.invalid_http",
         SseError::Limit => "sse.limit",
+        SseError::PaddingLimit => "sse.padding_limit",
         SseError::EventType => "sse.event_type_mismatch",
         SseError::Closed => "sse.closed",
         SseError::Framing(e) => match e {

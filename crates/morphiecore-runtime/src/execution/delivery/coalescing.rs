@@ -1,4 +1,4 @@
-//! One adjacent prepared text run. Time is supplied by intake, never read here.
+//! One adjacent prepared delta run. Time is supplied by intake, never read here.
 use super::{PreparedEvents, stream::EventContext};
 use crate::semantic::task::generation::{ItemId, PartId, PartKind, StreamEvent};
 use std::{
@@ -8,8 +8,7 @@ use std::{
 
 /// Configuration policy for bounded text-delta coalescing during streaming delivery.
 ///
-/// Merges consecutive `PartKind::Text` delta events into larger frames before encoding,
-/// reducing SSE framing overhead.
+/// Merges compatible consecutive text and tool-input deltas before encoding.
 ///
 /// # Bounds
 /// - `max_delay_ms`: Window duration in milliseconds (`1..=100`, default 50 ms).
@@ -28,14 +27,14 @@ impl DeltaCoalescing {
 
 pub(super) struct Coalescer {
     policy: DeltaCoalescing,
-    text: Option<(ItemId, PartId)>,
+    owner: Option<(ItemId, PartId)>,
     seen_content: bool,
     closed: bool,
-    pending: Option<PendingText>,
+    pending: Option<PendingDelta>,
     #[cfg(test)]
     pub(super) peak_bytes: usize,
 }
-struct PendingText {
+struct PendingDelta {
     item: ItemId,
     part: PartId,
     fragment: String,
@@ -159,7 +158,7 @@ impl Coalescer {
     pub(super) fn new(policy: DeltaCoalescing) -> Self {
         Self {
             policy,
-            text: None,
+            owner: None,
             seen_content: false,
             closed: false,
             pending: None,
@@ -185,7 +184,7 @@ impl Coalescer {
     }
     pub(super) fn close(&mut self) {
         self.pending = None;
-        self.text = None;
+        self.owner = None;
         self.closed = true;
     }
     pub(super) fn push(
@@ -199,15 +198,19 @@ impl Coalescer {
         for event in &batch.events {
             match event {
                 StreamEvent::PartStarted { item, part, kind } => {
-                    self.text = (*kind == PartKind::Text).then_some((*item, *part));
+                    self.owner = matches!(
+                        kind,
+                        PartKind::Text | PartKind::Arguments | PartKind::CustomInput
+                    )
+                    .then_some((*item, *part));
                 }
-                StreamEvent::PartFinished { item, part } if self.text == Some((*item, *part)) => {
-                    self.text = None
+                StreamEvent::PartFinished { item, part } if self.owner == Some((*item, *part)) => {
+                    self.owner = None
                 }
                 StreamEvent::ItemFinished { item, .. }
-                    if self.text.is_some_and(|(owner, _)| owner == *item) =>
+                    if self.owner.is_some_and(|(owner, _)| owner == *item) =>
                 {
-                    self.text = None
+                    self.owner = None
                 }
                 StreamEvent::Delta { fragment, .. } if !fragment.is_empty() => {
                     self.seen_content = true
@@ -225,7 +228,7 @@ impl Coalescer {
                 },
             ] if seen
                 && !batch.barrier
-                && self.text == Some((*item, *part))
+                && self.owner == Some((*item, *part))
                 && !fragment.is_empty()
                 && logprobs.is_empty() =>
             {
@@ -278,7 +281,7 @@ impl Coalescer {
             let Some(StreamEvent::Delta { fragment, .. }) = batch.events.pop() else {
                 unreachable!("eligible text delta");
             };
-            self.pending = Some(PendingText {
+            self.pending = Some(PendingDelta {
                 item,
                 part,
                 fragment,

@@ -91,6 +91,57 @@ fn frames() -> Vec<Bytes> {
         .map(|v| Bytes::from(format!("data: {v}\n\n")))
         .collect()
 }
+#[tokio::test]
+async fn expiry_frames_the_accepted_prefix_without_waiting_for_producer_ack_poll() {
+    let (tx, rx) = mpsc::channel(2);
+    let status = Arc::new(Status::default());
+    let worker = tokio::spawn(std::future::pending::<()>());
+    let chunk = |bytes, end| {
+        let (ack, seen) = oneshot::channel();
+        (
+            Chunk {
+                bytes: Bytes::from_static(bytes),
+                ack,
+                end,
+                audio_content_type: None,
+            },
+            seen,
+        )
+    };
+    let (first, seen) = chunk(b"prefix", FrameEnd::None);
+    let mut output = Output {
+        report: Default::default(),
+        first: Some(first),
+        rx,
+        status: status.clone(),
+        abort: worker.abort_handle(),
+        ended: false,
+    };
+    assert_eq!(output.next().await.unwrap().unwrap(), "prefix");
+    // Expire before the sender ever polls its ack. A second queued frame
+    // instead loses its receiver before the body accepts it.
+    drop(seen);
+    status.expire(ApiError::timeout());
+    let (abandoned, seen) = chunk(b"abandoned", FrameEnd::None);
+    drop(seen);
+    tx.send(Message::Chunk(abandoned)).await.unwrap();
+    assert_eq!(
+        status.failure_prefix().unwrap(),
+        StreamPrefix {
+            frames: 1,
+            bytes: 6
+        }
+    );
+    let (failure, seen) = chunk(b"failure", FrameEnd::Error);
+    tx.send(Message::Chunk(failure)).await.unwrap();
+    assert_eq!(output.next().await.unwrap().unwrap(), "failure");
+    drop(seen);
+    assert!(status.failure_prefix().is_none());
+    tx.send(Message::Error(ApiError::timeout())).await.unwrap();
+    assert!(output.next().await.is_none());
+    drop(output);
+    assert!(worker.await.unwrap_err().is_cancelled());
+}
 async fn response(
     gate: &crate::Gateway,
     upstream: reqwest::Response,
@@ -919,8 +970,8 @@ async fn late_truncation_and_trailing_payload_never_emit_success_terminal() {
         assert!(String::from_utf8_lossy(&seen).contains("🧪"));
         assert!(crate::tests::support::error_terminated(&seen));
     }
-    // Six downstream frames fit through pending text; a classified failure's
-    // envelope then exceeds the event budget. The pending prefix still arrives.
+    // Pending text would use the last slot in the full wire budget. Preserve it
+    // for the failure event, even when draining pending content poisons encoding.
     let gate = gateway(Limits {
         max_events: 6,
         delta_coalescing: Some(crate::DeltaCoalescing {
@@ -957,27 +1008,21 @@ async fn late_truncation_and_trailing_payload_never_emit_success_terminal() {
     drop(tx);
     let mut body = response.into_body().into_data_stream();
     let mut seen = vec![];
-    let mut failed = false;
     while let Some(chunk) = bounded(body.next()).await {
-        match chunk {
-            Ok(bytes) => seen.extend_from_slice(&bytes),
-            Err(_) => {
-                failed = true;
-                break;
-            }
-        }
+        seen.extend_from_slice(&chunk.expect("the reserved error frame ends the body cleanly"));
     }
-    assert!(failed);
     bounded(dropped).await.unwrap();
-    let wire = std::str::from_utf8(&seen).unwrap();
-    let pending = wire
+    let events: Vec<serde_json::Value> = std::str::from_utf8(&seen)
+        .unwrap()
         .lines()
         .filter_map(|line| line.strip_prefix("data: "))
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|v| v["type"] == "response.output_text.delta" && v["delta"] == "pending")
-        .count();
-    assert_eq!(pending, 1);
-    assert!(!wire.contains("response.completed"));
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(events.len(), 6);
+    assert_eq!(events[4]["delta"], "first");
+    assert_eq!(events[5]["type"], "error");
+    assert_eq!(events[5]["sequence_number"], 5);
+    assert!(crate::tests::support::error_terminated(&seen));
 }
 #[tokio::test]
 async fn messages_delivery_projects_upstream_call_ids_its_history_can_return() {
@@ -1299,11 +1344,24 @@ async fn drop_deadline_and_shutdown_release_upstream_even_when_body_is_unpolled(
                 let _ = serving.await;
             }
             bounded(dropped).await.unwrap(); // No HTTP-body poll has occurred.
-            assert!(
-                bounded(response.into_body().into_data_stream().next())
-                    .await
-                    .unwrap()
-                    .is_err()
+            let bytes = bounded(axum::body::to_bytes(response.into_body(), 4096))
+                .await
+                .expect("discard the unacknowledged prefix and deliver the error");
+            let event = std::str::from_utf8(&bytes)
+                .unwrap()
+                .strip_prefix("data: ")
+                .unwrap()
+                .strip_suffix("\n\n")
+                .unwrap();
+            let error: serde_json::Value = serde_json::from_str(event).unwrap();
+            assert_eq!(
+                error["error"]["code"],
+                if mode == "deadline" {
+                    "upstream_timeout"
+                } else {
+                    "shutting_down"
+                },
+                "{mode}"
             );
             let _released = bounded(gate.state.permits.clone().acquire_owned())
                 .await

@@ -6,7 +6,7 @@ use crate::{
         CodecError, DecodedResponse, GenerationApi, ResponseMetadata, TargetContract,
         chat::envelope as chat_envelope,
         events::{EventDecoder, EventEncoder},
-        obfuscation::{Obfuscation, charge_padding, pad_payload},
+        obfuscation::{Obfuscation, charge_source_padding, pad_payload},
     },
     semantic::{
         context::StreamOptions,
@@ -98,7 +98,7 @@ impl ChatSseDecoder {
         let object = payload.as_object_mut().ok_or(CodecError::invalid())?;
         if let Some(padding) = object.remove("obfuscation") {
             let n = padding.as_str().ok_or(CodecError::invalid())?.len();
-            charge_padding(
+            charge_source_padding(
                 &mut self.padding_bytes,
                 n,
                 self.limits.max_obfuscation_bytes,
@@ -142,7 +142,6 @@ pub struct ChatSseEncoder {
     padding: Obfuscation,
     wire_bytes: usize,
     events: usize,
-    padding_bytes: usize,
     done: bool,
     rejected: bool,
 }
@@ -186,7 +185,6 @@ impl ChatSseEncoder {
             padding,
             wire_bytes: 0,
             events: 0,
-            padding_bytes: 0,
             done: false,
             rejected: false,
         })
@@ -242,8 +240,6 @@ impl ChatSseEncoder {
                             .max_event_bytes
                             .saturating_sub(8)
                             .min(MAX_TOTAL_BYTES),
-                        &mut self.padding_bytes,
-                        self.limits.max_obfuscation_bytes,
                     )?;
                 }
                 if final_json == Some(index)
@@ -290,33 +286,6 @@ impl ChatSseEncoder {
         if result.is_err() {
             self.rejected = true;
         }
-        result
-    }
-    pub fn fail(&mut self, error: &serde_json::Value) -> Result<Bytes, SseError> {
-        if self.rejected || self.done {
-            return Err(SseError::Closed);
-        }
-        let result = (|| {
-            let mut value = error.clone();
-            if let Some(notice) = self.notice.take() {
-                notice.attach(
-                    &mut value,
-                    self.limits
-                        .max_event_bytes
-                        .min(self.limits.max_wire_bytes.saturating_sub(self.wire_bytes))
-                        .saturating_sub(8),
-                    false,
-                );
-            }
-            let size = crate::semantic::value::json_size(
-                &value,
-                self.limits.max_event_bytes.saturating_sub(8),
-            )
-            .map_err(|_| SseError::Limit)?;
-            self.charge(size + 8)?;
-            Ok(Bytes::from(format!("data: {value}\n\n")))
-        })();
-        self.rejected = true;
         result
     }
     fn charge(&mut self, frame_bytes: usize) -> Result<(), SseError> {

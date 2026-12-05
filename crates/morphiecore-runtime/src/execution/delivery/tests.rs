@@ -35,6 +35,139 @@ fn native_tool_argument_strings_match_stream_terminal_and_retained_history() {
 }
 
 #[test]
+fn fragmented_tool_arguments_complete_with_obfuscation() {
+    let source = crate::topology::catalog::messages_bindings()[0].endpoint();
+    let arguments = format!(
+        " {{\"content\":\"{}\", \"version\":1e0}}\n",
+        "abcd".repeat(6000)
+    );
+    let fragments: Vec<_> = arguments
+        .as_bytes()
+        .chunks(4)
+        .map(|bytes| std::str::from_utf8(bytes).unwrap())
+        .collect();
+    let opening = [
+        json!({"type":"message_start","message":{"id":"r","type":"message","role":"assistant",
+            "model":source.upstream_model,"content":[],"stop_reason":null,"stop_sequence":null,
+            "usage":{"input_tokens":1,"output_tokens":0}}}),
+        json!({"type":"content_block_start","index":0,
+            "content_block":{"type":"tool_use","id":"fixture_call","name":"write","input":{}}}),
+    ];
+    let closing = [
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},
+            "usage":{"output_tokens":2}}),
+        json!({"type":"message_stop"}),
+    ];
+    let limits = SseLimits::default();
+    for (api, coalesced) in [
+        (GenerationApi::Responses, false),
+        (GenerationApi::Chat, false),
+        (GenerationApi::Responses, true),
+    ] {
+        let mut attempt = Attempt::new(source.adapter().unwrap(), limits.max_wire_bytes, limits);
+        attempt.begin(200, "text/event-stream").unwrap();
+        let mut delivery = ResponseDelivery::new(
+            ClientAdapter::openai(
+                GenerationCodec::new(api, Dialect::Standard, None),
+                TargetContract::full(),
+            ),
+            "public",
+            limits,
+            StreamOptions::default(),
+            Obfuscation::Seeded([7; 32]),
+            true,
+        )
+        .with_coalescing(coalesced.then_some(DeltaCoalescing {
+            max_delay_ms: 50,
+            max_pending_bytes: 16 << 10,
+        }));
+        let now = Instant::now();
+        let mut output = vec![];
+        for frame in opening
+            .iter()
+            .cloned()
+            .chain(fragments.iter().map(|fragment| {
+                json!({"type":"content_block_delta","index":0,
+                "delta":{"type":"input_json_delta","partial_json":fragment}})
+            }))
+            .chain(closing.iter().cloned())
+        {
+            let (_, events) = attempt
+                .push(
+                    format!(
+                        "event: {}\ndata: {frame}\n\n",
+                        frame["type"].as_str().unwrap()
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
+            output.extend(coalesce_events(&mut delivery, &attempt, &events, now).unwrap());
+        }
+        output.extend(delivery.flush_pending().unwrap());
+        attempt.finish().unwrap();
+        output.extend(delivery.finish_stream(&attempt).unwrap());
+        let events: Vec<Value> = output
+            .iter()
+            .flat_map(|frame| std::str::from_utf8(frame).unwrap().lines())
+            .filter_map(|line| line.strip_prefix("data: "))
+            .filter(|data| *data != "[DONE]")
+            .map(|data| serde_json::from_str(data).unwrap())
+            .collect();
+        let deltas: Vec<_> = events
+            .iter()
+            .filter_map(|event| match api {
+                GenerationApi::Responses
+                    if event["type"] == "response.function_call_arguments.delta" =>
+                {
+                    event["delta"].as_str()
+                }
+                GenerationApi::Chat => event
+                    .pointer("/choices/0/delta/tool_calls/0/function/arguments")
+                    .and_then(Value::as_str)
+                    .filter(|fragment| !fragment.is_empty()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(deltas.concat(), arguments);
+        assert_eq!(deltas[0], fragments[0]);
+        if coalesced {
+            assert!(deltas.len() < fragments.len() / 10);
+        } else {
+            let padding: usize = events
+                .iter()
+                .filter_map(|event| event["obfuscation"].as_str())
+                .map(str::len)
+                .sum();
+            assert!(padding > 4 << 20, "exercise the former outbound abort");
+        }
+        match api {
+            GenerationApi::Responses => {
+                let terminal = events.last().unwrap();
+                assert_eq!(terminal["type"], "response.completed");
+                let call = &terminal["response"]["output"][0];
+                assert_eq!(call["arguments"], arguments);
+                assert_eq!(call["call_id"], "fixture_call");
+                for event in events
+                    .iter()
+                    .filter(|event| event["type"] == "response.function_call_arguments.delta")
+                {
+                    assert_eq!(event["item_id"], call["id"]);
+                }
+            }
+            GenerationApi::Chat => {
+                assert!(
+                    events
+                        .iter()
+                        .any(|event| event["choices"][0]["finish_reason"] == "tool_calls")
+                );
+                assert_eq!(output.last().unwrap().as_ref(), b"data: [DONE]\n\n");
+            }
+        }
+    }
+}
+
+#[test]
 fn incomplete_native_tool_arguments_keep_prefixes_in_json_stream_and_history() {
     for api in [GenerationApi::Chat, GenerationApi::Responses] {
         for arguments in [
@@ -1446,12 +1579,14 @@ fn classified_failure_after_opening_has_no_invented_terminal_reports() {
     let (_, events) = attempt
         .push(format!("data: {opening}\n\n").as_bytes())
         .unwrap();
-    failure_delivery
-        .encode_events(&attempt, &events)
-        .map(|batch| batch.into_bytes())
-        .unwrap();
-    let frames = failure_delivery.fail_stream(&json!({"error":{
-        "code":"context_length_exceeded","type":"invalid_request_error","message":"Context limit"}})).map(|batch|batch.into_bytes()).unwrap();
+    let opening = failure_delivery.encode_events(&attempt, &events).unwrap();
+    let prefix = StreamPrefix {
+        frames: opening.frames().len(),
+        bytes: opening.byte_len(),
+    };
+    let error = json!({"error":{
+        "code":"context_length_exceeded","type":"invalid_request_error","message":"Context limit"}});
+    let frames = failure_delivery.fail_stream(&error, prefix).unwrap();
     let bytes: Vec<_> = frames.into_iter().flatten().collect();
     let value: Value = serde_json::from_str(
         std::str::from_utf8(&bytes)
@@ -1468,8 +1603,56 @@ fn classified_failure_after_opening_has_no_invented_terminal_reports() {
     assert!(value.get("response").is_none());
     assert!(
         failure_delivery
-            .fail_stream(&json!({"error":{}}))
-            .map(|batch| batch.into_bytes())
+            .encode_events(&attempt, &[StreamEvent::Started])
+            .is_err()
+    );
+    assert!(failure_delivery.fail_stream(&error, prefix).is_err());
+}
+
+#[test]
+fn eof_validated_terminal_can_use_last_event_slot_but_cannot_reopen() {
+    let adapter = GenerationCodec::new(GenerationApi::Responses, Dialect::Standard, None);
+    let mut attempt = Attempt::new(adapter.clone(), 65536, Default::default());
+    attempt.begin(200, "text/event-stream").unwrap();
+    let mut delivery = ResponseDelivery::new(
+        ClientAdapter::openai(adapter, TargetContract::full()),
+        "public",
+        SseLimits {
+            max_events: 3,
+            ..Default::default()
+        },
+        StreamOptions::default(),
+        Obfuscation::Disabled,
+        true,
+    )
+    .with_error_reserve();
+    let response = json!({"id":"r","object":"response","created_at":1,"model":"m","status":"in_progress","output":[]});
+    let opening = json!({"type":"response.created","sequence_number":0,"response":response});
+    let (_, events) = attempt
+        .push(format!("data: {opening}\n\n").as_bytes())
+        .unwrap();
+    let opening = delivery.encode_events(&attempt, &events).unwrap();
+    assert_eq!(opening.len(), 2);
+    let mut completed = response;
+    completed["status"] = json!("completed");
+    let terminal = json!({"type":"response.completed","sequence_number":1,"response":completed});
+    attempt
+        .push(format!("data: {terminal}\n\n").as_bytes())
+        .unwrap();
+    attempt.finish().unwrap();
+    let final_batch = delivery.finish_stream(&attempt).unwrap();
+    assert_eq!(final_batch.len(), 1);
+    assert!(final_batch[0].starts_with(b"event: response.completed\n"));
+    assert!(delivery.finish_stream(&attempt).is_err());
+    // An invalid second finish cannot reopen error framing, even if the
+    // terminal has not been handed off yet.
+    let prefix = StreamPrefix {
+        frames: 2,
+        bytes: opening.byte_len(),
+    };
+    assert!(
+        delivery
+            .fail_stream(&json!({"error":{"message":"late"}}), prefix)
             .is_err()
     );
 }
@@ -1495,36 +1678,27 @@ fn classified_response_errors_obey_remaining_budgets_and_poison_failed_delivery(
             let (_, events) = attempt.push(br#"data: {"type":"response.created","sequence_number":0,"response":{"id":"r","object":"response","created_at":1,"model":"m","status":"in_progress","output":[]}}
 
 "#).unwrap();
-            delivery
-                .encode_events(&attempt, &events)
-                .map(|batch| batch.into_bytes())
-                .unwrap()
+            let prefix = delivery.encode_events(&attempt, &events).unwrap();
+            StreamPrefix {
+                frames: prefix.len(),
+                bytes: prefix.byte_len(),
+            }
         } else {
-            vec![]
+            StreamPrefix::default()
         };
-        (
-            attempt,
-            delivery,
-            prefix.iter().map(Bytes::len).sum::<usize>(),
-        )
+        (attempt, delivery, prefix)
     };
     for started in [false, true] {
-        let (_, mut reference, prefix_bytes) = make(SseLimits::default(), started);
-        let error_bytes: usize = reference
-            .fail_stream(&error)
-            .map(|batch| batch.into_bytes())
-            .unwrap()
-            .iter()
-            .map(Bytes::len)
-            .sum();
-        let event_count = if started { 3 } else { 1 };
+        let (_, mut reference, prefix) = make(SseLimits::default(), started);
+        let error_bytes = reference.fail_stream(&error, prefix).unwrap().byte_len();
+        let event_count = prefix.frames + 1;
         for limits in [
             SseLimits {
                 max_events: event_count,
                 ..Default::default()
             },
             SseLimits {
-                max_wire_bytes: prefix_bytes + error_bytes,
+                max_wire_bytes: prefix.bytes + error_bytes,
                 ..Default::default()
             },
             SseLimits {
@@ -1532,25 +1706,13 @@ fn classified_response_errors_obey_remaining_budgets_and_poison_failed_delivery(
                 ..Default::default()
             },
         ] {
-            let (_, mut delivery, _) = make(limits, started);
-            assert!(
-                delivery
-                    .fail_stream(&error)
-                    .map(|batch| batch.into_bytes())
-                    .is_ok(),
-                "exact fit"
-            );
-            assert!(
-                delivery
-                    .fail_stream(&error)
-                    .map(|batch| batch.into_bytes())
-                    .is_err(),
-                "closed"
-            );
+            let (_, mut delivery, prefix) = make(limits, started);
+            assert!(delivery.fail_stream(&error, prefix).is_ok(), "exact fit");
+            assert!(delivery.fail_stream(&error, prefix).is_err(), "closed");
         }
         let mut exceeded = vec![
             SseLimits {
-                max_wire_bytes: prefix_bytes + error_bytes - 1,
+                max_wire_bytes: prefix.bytes + error_bytes - 1,
                 ..Default::default()
             },
             SseLimits {
@@ -1565,18 +1727,14 @@ fn classified_response_errors_obey_remaining_budgets_and_poison_failed_delivery(
             });
         }
         for limits in exceeded {
-            let (attempt, mut delivery, _) = make(limits, started);
+            let (attempt, mut delivery, prefix) = make(limits, started);
             assert!(
-                delivery
-                    .fail_stream(&error)
-                    .map(|batch| batch.into_bytes())
-                    .is_err(),
+                delivery.fail_stream(&error, prefix).is_err(),
                 "budget must reject"
             );
             assert!(
                 delivery
-                    .fail_stream(&json!({"error":{"message":"small"}}))
-                    .map(|batch| batch.into_bytes())
+                    .fail_stream(&json!({"error":{"message":"small"}}), prefix)
                     .is_err()
             );
             assert!(

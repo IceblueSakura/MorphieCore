@@ -707,32 +707,6 @@ impl ClientEventEncoder {
     pub fn losses(&self) -> &[crate::conversion::generation::Effect] {
         &self.losses
     }
-    /// End the stream with Anthropic's `error` event (`{"type":"error","error":…}`).
-    pub fn fail(&mut self, error: &Value) -> Result<Vec<Bytes>, CodecError> {
-        if self.finished || self.rejected {
-            return Err(CodecError::invalid());
-        }
-        self.finished = true;
-        let mut value = error.clone();
-        if value.get("type").and_then(Value::as_str) != Some("error") {
-            self.reject();
-            return Err(CodecError::invalid());
-        }
-        if let Some(notice) = self.notice.take() {
-            notice.attach(
-                &mut value,
-                self.limits
-                    .max_event_bytes
-                    .min(self.limits.max_wire_bytes.saturating_sub(self.wire_bytes))
-                    .saturating_sub("error".len() + 16),
-                false,
-            );
-        }
-        let mut out = Frames::new(self);
-        let result = out.push(&value).map(|()| out.values);
-        self.reject();
-        result
-    }
 }
 
 #[cfg(test)]
@@ -957,7 +931,7 @@ mod tests {
     }
 
     #[test]
-    fn blocked_content_limits_and_failure_release_pending_events() {
+    fn blocked_content_limit_rejection_releases_pending_events() {
         let mut bounded = blocked(
             tool(),
             crate::stream::SseLimits {
@@ -985,20 +959,6 @@ mod tests {
             Err(CodecError::Limit)
         );
         assert!(bytes.schedule.pop(true).is_none());
-
-        let mut failed = blocked(tool(), Default::default());
-        failed.encode(&blocked_delta("{")).unwrap();
-        let frames = failed
-            .fail(&json!({"type":"error","error":{"type":"api_error","message":"synthetic"}}))
-            .unwrap();
-        assert_eq!(frames.len(), 1);
-        assert!(
-            std::str::from_utf8(&frames[0])
-                .unwrap()
-                .starts_with("event: error\n")
-        );
-        assert!(failed.schedule.pop(true).is_none());
-        assert!(failed.finish().is_err());
     }
 
     #[test]

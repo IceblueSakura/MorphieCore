@@ -513,7 +513,9 @@ fn failed_stream(entry: &crate::BoundEntry, error: &ApiError) -> Result<Response
         crate::protocol::openai::obfuscation::Obfuscation::Disabled,
         true,
     );
-    let frames = delivery.fail_stream(&error.body()).map_err(|_| *error)?;
+    let frames = delivery
+        .fail_stream(&error.body(), Default::default())
+        .map_err(|_| *error)?;
     Response::builder()
         .header("content-type", "text/event-stream")
         .header("cache-control", "no-store")

@@ -263,36 +263,35 @@ impl ClientAdapter {
         };
         Ok(encoder)
     }
-    /// Whether an error frame closes this protocol's stream is a carrier property.
-    pub fn failure_frames(
+    /// Encode an error against the handed-off prefix, independent of the
+    /// semantic encoder and any batch it could not finish.
+    pub fn failure_frame(
         &self,
-        encoder: Option<&mut ClientEncoder>,
         error: &Value,
         limits: SseLimits,
+        handed_off_events: usize,
+        handed_off_bytes: usize,
         notice: Option<&crate::diagnostics::AdaptationNotice>,
-    ) -> Result<Vec<Bytes>, SseError> {
-        if let Some(encoder) = encoder {
-            if let Some(notice) = notice {
-                encoder.set_notice(notice.clone());
-            }
-            return match (encoder, self.protocol()) {
-                (ClientEncoder::Messages(e), ClientProtocol::Messages) => Ok(e.fail(error)?),
-                (ClientEncoder::Chat(e), ClientProtocol::Chat) => Ok(vec![e.fail(error)?]),
-                (ClientEncoder::Responses(e), ClientProtocol::Responses) => {
-                    Ok(vec![e.fail(error)?])
-                }
-                _ => Err(CodecError::ProfileMismatch.into()),
-            };
+    ) -> Result<Bytes, SseError> {
+        if handed_off_events >= limits.max_events {
+            return Err(SseError::Limit);
         }
-        limits.validate()?;
-        let max = limits.max_event_bytes.min(limits.max_wire_bytes);
+        let max = limits
+            .max_event_bytes
+            .min(limits.max_wire_bytes.saturating_sub(handed_off_bytes));
         if self.protocol() == ClientProtocol::Responses {
-            return Ok(vec![crate::openai::responses::sse::error_frame(
-                error, 0, max, notice,
-            )?]);
+            return crate::openai::responses::sse::error_frame(
+                error,
+                handed_off_events,
+                max,
+                notice,
+            );
         }
         let mut value = error.clone();
         let prefix = if self.protocol() == ClientProtocol::Messages {
+            if value.get("type").and_then(Value::as_str) != Some("error") {
+                return Err(CodecError::invalid().into());
+            }
             "event: error\ndata: "
         } else {
             "data: "
@@ -302,7 +301,7 @@ impl ClientAdapter {
         }
         crate::semantic::value::json_size(&value, max.saturating_sub(prefix.len() + 2))
             .map_err(|_| SseError::Limit)?;
-        Ok(vec![Bytes::from(format!("{prefix}{value}\n\n"))])
+        Ok(Bytes::from(format!("{prefix}{value}\n\n")))
     }
 }
 

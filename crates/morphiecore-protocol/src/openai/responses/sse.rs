@@ -7,7 +7,7 @@ use crate::{
     openai::{
         CodecError, DecodedResponse, GenerationApi, ResponseMetadata, TargetContract,
         events::{EventDecoder, EventEncoder},
-        obfuscation::{Obfuscation, charge_padding, pad_payload},
+        obfuscation::{Obfuscation, charge_source_padding, pad_payload},
     },
     semantic::{
         task::generation::*,
@@ -136,7 +136,7 @@ impl ResponsesSseDecoder {
         }
         if let Some(padding) = payload.get("obfuscation") {
             let bytes = padding.as_str().ok_or(CodecError::invalid())?.len();
-            charge_padding(
+            charge_source_padding(
                 &mut self.obfuscation_bytes,
                 bytes,
                 self.limits.max_obfuscation_bytes,
@@ -223,7 +223,6 @@ pub struct ResponsesSseEncoder {
     limits: SseLimits,
     wire_bytes: usize,
     events: usize,
-    obfuscation_bytes: usize,
     padding: Obfuscation,
     rejected: bool,
 }
@@ -253,7 +252,6 @@ impl ResponsesSseEncoder {
             limits,
             wire_bytes: 0,
             events: 0,
-            obfuscation_bytes: 0,
             padding,
             rejected: false,
         })
@@ -267,29 +265,6 @@ impl ResponsesSseEncoder {
             self.rejected = true;
         }
         Ok(result?)
-    }
-    /// A gateway failure is not a model-reported failed Response. Preserve its
-    /// classification in the standard error event and close this encoder.
-    pub fn fail(&mut self, error: &Value) -> Result<Bytes, SseError> {
-        if self.rejected {
-            return Err(SseError::Closed);
-        }
-        self.rejected = true;
-        if self.events >= self.limits.max_events {
-            return Err(SseError::Limit);
-        }
-        let frame = error_frame(
-            error,
-            self.events,
-            self.limits
-                .max_event_bytes
-                .min(self.limits.max_wire_bytes.saturating_sub(self.wire_bytes)),
-            self.notice.as_ref(),
-        )?;
-        if frame.len() > self.limits.max_wire_bytes.saturating_sub(self.wire_bytes) {
-            return Err(SseError::Limit);
-        }
-        Ok(frame)
     }
     pub fn encode(
         &mut self,
@@ -330,11 +305,13 @@ impl ResponsesSseEncoder {
                             .max_event_bytes
                             .saturating_sub(typ.len() + 16)
                             .min(MAX_TOTAL_BYTES),
-                        &mut self.obfuscation_bytes,
-                        self.limits.max_obfuscation_bytes,
                     )?;
                 }
                 crate::openai::responses::envelope::validate_stream_payload(&value)?;
+                let frame_limit = self
+                    .limits
+                    .max_event_bytes
+                    .min(self.limits.max_wire_bytes - self.wire_bytes);
                 if matches!(
                     typ.as_str(),
                     "response.completed"
@@ -343,21 +320,11 @@ impl ResponsesSseEncoder {
                         | "response.cancelled"
                 ) && let Some(notice) = &notice
                 {
-                    let available = self
-                        .limits
-                        .max_event_bytes
-                        .min(self.limits.max_wire_bytes.saturating_sub(self.wire_bytes))
-                        .saturating_sub(typ.len() + 16);
+                    let available = frame_limit.saturating_sub(typ.len() + 16);
                     notice.attach(&mut value, available, true);
                 }
-                let frame = encode_frame(&value, self.limits.max_event_bytes)?;
-                self.wire_bytes = self
-                    .wire_bytes
-                    .checked_add(frame.len())
-                    .ok_or(SseError::Limit)?;
-                if self.wire_bytes > self.limits.max_wire_bytes {
-                    return Err(SseError::Limit);
-                }
+                let frame = encode_frame(&value, frame_limit)?;
+                self.wire_bytes += frame.len();
                 frames.push(frame);
             }
             Ok(frames)

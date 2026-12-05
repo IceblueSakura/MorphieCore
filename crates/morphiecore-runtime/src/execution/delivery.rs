@@ -60,6 +60,14 @@ enum ProjectionPhase {
     Open,
     Finalized,
     Rejected,
+    Closed,
+}
+
+/// Frame count and wire size of a complete SSE prefix.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct StreamPrefix {
+    pub frames: usize,
+    pub bytes: usize,
 }
 
 /// Coordinates incremental projection, event queuing, and explicit I/O-owned commit.
@@ -300,7 +308,7 @@ impl ResponseDelivery {
             .as_ref()
             .is_some_and(|source| !std::sync::Arc::ptr_eq(source, attempt.identity()))
         {
-            self.projection.phase = ProjectionPhase::Rejected;
+            self.reject_projection();
             return Err(AttemptError::Delivery(
                 crate::execution::attempt::DeliveryReason::AttemptChanged,
             ));
@@ -353,6 +361,14 @@ impl ResponseDelivery {
             Ok(())
         }
     }
+    fn reject_projection(&mut self) {
+        // Invalid follow-up calls must not turn a terminal into a newly
+        // rejected stream that could emit another terminal error.
+        self.projection.phase = match self.projection.phase {
+            ProjectionPhase::Open | ProjectionPhase::Rejected => ProjectionPhase::Rejected,
+            ProjectionPhase::Finalized | ProjectionPhase::Closed => ProjectionPhase::Closed,
+        };
+    }
     pub fn client_response(
         &self,
         attempt: &Attempt,
@@ -390,7 +406,10 @@ impl ResponseDelivery {
         attempt: &Attempt,
         request: &crate::protocol::GenerationRequestEnvelope,
     ) -> Option<crate::protocol::GenerationRequestEnvelope> {
-        if self.projection.phase == ProjectionPhase::Rejected
+        if matches!(
+            self.projection.phase,
+            ProjectionPhase::Rejected | ProjectionPhase::Closed
+        )
             || self.is_messages()
             || self.lifecycle.state() != crate::execution::DeliveryState::Terminal
             || attempt.response().ok()?.semantic.outcome()
@@ -519,7 +538,11 @@ impl ResponseDelivery {
     }
     /// Call at the external visibility boundary, not when bytes are merely encoded.
     pub fn commit(&mut self) -> Result<(), AttemptError> {
-        if self.projection.phase == ProjectionPhase::Rejected || !self.projection.rendered {
+        if !matches!(
+            self.projection.phase,
+            ProjectionPhase::Open | ProjectionPhase::Finalized
+        ) || !self.projection.rendered
+        {
             return Err(AttemptError::Delivery(
                 crate::execution::attempt::DeliveryReason::NoDeliverableOutput,
             ));
@@ -539,7 +562,7 @@ impl ResponseDelivery {
         Ok(())
     }
     pub fn cancel(&mut self) {
-        self.projection.phase = ProjectionPhase::Rejected;
+        self.projection.phase = ProjectionPhase::Closed;
         if let OutputMode::Sse(stream) = &mut self.output {
             stream.cancel();
         }

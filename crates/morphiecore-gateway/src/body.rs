@@ -5,7 +5,7 @@ mod tests;
 use crate::{
     ApiError, Limits,
     diagnostics::{Outcome, Stage, Trace},
-    execution::ResponseDelivery,
+    execution::{ResponseDelivery, delivery::StreamPrefix},
 };
 use axum::{
     body::{Body, Bytes},
@@ -28,8 +28,14 @@ use tokio::{
 pub(super) struct Chunk {
     bytes: Bytes,
     ack: oneshot::Sender<()>,
-    final_frame: bool,
+    end: FrameEnd,
     audio_content_type: Option<&'static str>,
+}
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum FrameEnd {
+    None,
+    Success,
+    Error,
 }
 pub(super) enum ResponseType {
     Json,
@@ -61,19 +67,22 @@ enum FinalHandoff {
     Revoked,
 }
 #[derive(Default)]
+struct Handoff {
+    final_frame: FinalHandoff,
+    prefix: StreamPrefix,
+    error_delivered: bool,
+}
+#[derive(Default)]
 pub(super) struct Status {
     error: Mutex<Option<ApiError>>,
     complete: AtomicBool,
-    final_handoff: Mutex<FinalHandoff>,
+    handoff: Mutex<Handoff>,
     pub(super) published: AtomicBool,
     /// Explicit wait attribution; the last trace stage is not a wait state.
     pub(super) waiting_upstream: AtomicBool,
     pub(super) failures: Mutex<FailureState>,
     pub(super) recovery_ready: AtomicBool,
     pub(super) readiness: tokio::sync::Notify,
-    /// A protocol error frame was handed off; the body then ends without a
-    /// success terminal instead of aborting the transport.
-    error_delivered: AtomicBool,
     /// Failure an outer deadline or shutdown asks a published attempt to frame.
     expiry: Mutex<Option<ApiError>>,
     expired: tokio_util::sync::CancellationToken,
@@ -84,28 +93,24 @@ impl Status {
     /// Serialize cancellation with final acceptance. After acceptance only the
     /// producer's synchronous completion/health/cache settlement may remain.
     pub(super) fn cancel(&self) -> bool {
-        let mut handoff = self.final_handoff.lock().expect("final handoff");
-        match *handoff {
+        let mut handoff = self.handoff.lock().expect("body handoff");
+        match handoff.final_frame {
             FinalHandoff::Accepted => false,
             FinalHandoff::Queued => {
-                *handoff = FinalHandoff::Revoked;
+                handoff.final_frame = FinalHandoff::Revoked;
                 true
             }
             FinalHandoff::Open | FinalHandoff::Revoked => true,
         }
     }
-    /// No final frame was queued, so an error frame may still follow.
-    pub(super) fn final_open(&self) -> bool {
-        matches!(
-            *self.final_handoff.lock().expect("final handoff"),
-            FinalHandoff::Open
-        )
+    /// Snapshot only after the previous send has acknowledged or been dropped.
+    pub(super) fn failure_prefix(&self) -> Option<StreamPrefix> {
+        let handoff = self.handoff.lock().expect("body handoff");
+        (matches!(handoff.final_frame, FinalHandoff::Open) && !handoff.error_delivered)
+            .then_some(handoff.prefix)
     }
-    pub(super) fn error_delivered(&self) -> bool {
-        self.error_delivered.load(Ordering::Acquire)
-    }
-    pub(super) fn deliver_error(&self) {
-        self.error_delivered.store(true, Ordering::Release);
+    fn error_delivered(&self) -> bool {
+        self.handoff.lock().expect("body handoff").error_delivered
     }
     /// The first expiry wins; the attempt observes it through [`Self::expired`].
     pub(super) fn expire(&self, error: ApiError) {
@@ -133,7 +138,7 @@ impl Status {
     }
     pub(super) fn final_accepted(&self) -> bool {
         matches!(
-            *self.final_handoff.lock().expect("final handoff"),
+            self.handoff.lock().expect("body handoff").final_frame,
             FinalHandoff::Accepted
         )
     }
@@ -229,49 +234,52 @@ impl Stream for Output {
             self.ended = true;
             return Poll::Ready(self.failed());
         }
-        let item = if let Some(first) = self.first.take() {
-            Poll::Ready(Some(Message::Chunk(first)))
-        } else {
-            self.rx.poll_recv(cx)
-        };
-        match item {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(Some(Message::Chunk(chunk))) => {
-                let mut final_handoff = chunk
-                    .final_frame
-                    .then(|| self.status.final_handoff.lock().expect("final handoff"));
-                if final_handoff
-                    .as_deref()
-                    .is_some_and(|handoff| matches!(handoff, FinalHandoff::Revoked))
-                {
-                    drop(final_handoff);
-                    self.ended = true;
-                    return Poll::Ready(Some(Err(std::io::Error::other("delivery cancelled"))));
-                }
-                let accepted = chunk.ack.send(()).is_ok();
-                if !accepted {
-                    drop(final_handoff);
+        loop {
+            let item = if let Some(first) = self.first.take() {
+                Poll::Ready(Some(Message::Chunk(first)))
+            } else {
+                self.rx.poll_recv(cx)
+            };
+            return match item {
+                Poll::Pending => Poll::Pending,
+                Poll::Ready(Some(Message::Chunk(chunk))) => {
+                    let mut handoff = self.status.handoff.lock().expect("body handoff");
+                    let revoked = chunk.end == FrameEnd::Success
+                        && matches!(handoff.final_frame, FinalHandoff::Revoked);
+                    if !revoked && chunk.ack.send(()).is_ok() {
+                        // The sender can be cancelled even after the ack was sent.
+                        // Record accepted bytes under the same lock the error uses.
+                        handoff.prefix.frames += 1;
+                        handoff.prefix.bytes += chunk.bytes.len();
+                        match chunk.end {
+                            FrameEnd::Success => handoff.final_frame = FinalHandoff::Accepted,
+                            FrameEnd::Error => handoff.error_delivered = true,
+                            FrameEnd::None => {}
+                        }
+                        return Poll::Ready(Some(Ok(chunk.bytes)));
+                    }
+                    drop(handoff);
+                    if chunk.end != FrameEnd::Success && self.status.expired.is_cancelled() {
+                        // Expiry retired this unaccepted send. The error follows the
+                        // accepted prefix, not a stale chunk still in the channel.
+                        continue;
+                    }
                     self.ended = true;
                     Poll::Ready(Some(Err(std::io::Error::other("delivery cancelled"))))
-                } else {
-                    if let Some(handoff) = final_handoff.as_deref_mut() {
-                        *handoff = FinalHandoff::Accepted;
+                }
+                Poll::Ready(Some(Message::Error(_))) => {
+                    self.ended = true;
+                    Poll::Ready(self.failed())
+                }
+                Poll::Ready(None) => {
+                    self.ended = true;
+                    if self.status.complete.load(Ordering::Acquire) {
+                        Poll::Ready(None)
+                    } else {
+                        Poll::Ready(Some(Err(std::io::Error::other("unfinished delivery"))))
                     }
-                    Poll::Ready(Some(Ok(chunk.bytes)))
                 }
-            }
-            Poll::Ready(Some(Message::Error(_))) => {
-                self.ended = true;
-                Poll::Ready(self.failed())
-            }
-            Poll::Ready(None) => {
-                self.ended = true;
-                if self.status.complete.load(Ordering::Acquire) {
-                    Poll::Ready(None)
-                } else {
-                    Poll::Ready(Some(Err(std::io::Error::other("unfinished delivery"))))
-                }
-            }
+            };
         }
     }
 }
@@ -299,7 +307,7 @@ pub(super) async fn send_frames(
     trace: &mut Trace,
 ) -> Result<(), ApiError> {
     for bytes in frames {
-        send_chunk(lane, bytes, None, false, trace).await?;
+        send_chunk(lane, bytes, None, FrameEnd::None, trace).await?;
         delivery.commit().map_err(|_| ApiError::upstream())?;
     }
     Ok(())
@@ -310,7 +318,7 @@ pub(super) async fn send_error_frames(
     trace: &mut Trace,
 ) -> Result<(), ApiError> {
     for bytes in frames {
-        send_chunk(lane, bytes, None, false, trace).await?;
+        send_chunk(lane, bytes, None, FrameEnd::Error, trace).await?;
     }
     Ok(())
 }
@@ -319,14 +327,14 @@ pub(super) async fn send_frame(
     bytes: Bytes,
     trace: &mut Trace,
 ) -> Result<(), ApiError> {
-    send_chunk(lane, bytes, None, false, trace).await
+    send_chunk(lane, bytes, None, FrameEnd::None, trace).await
 }
 pub(super) async fn send_final_frame(
     lane: &Lane<'_>,
     bytes: Bytes,
     trace: &mut Trace,
 ) -> Result<(), ApiError> {
-    send_chunk(lane, bytes, None, true, trace).await
+    send_chunk(lane, bytes, None, FrameEnd::Success, trace).await
 }
 pub(super) async fn send_final_frames(
     lane: &Lane<'_>,
@@ -339,8 +347,12 @@ pub(super) async fn send_final_frames(
         return Err(ApiError::upstream());
     }
     while let Some(bytes) = frames.next() {
-        let final_frame = frames.peek().is_none();
-        send_chunk(lane, bytes, None, final_frame, trace).await?;
+        let end = if frames.peek().is_none() {
+            FrameEnd::Success
+        } else {
+            FrameEnd::None
+        };
+        send_chunk(lane, bytes, None, end, trace).await?;
         delivery.commit().map_err(|_| ApiError::upstream())?;
     }
     Ok(())
@@ -351,13 +363,20 @@ pub(super) async fn send_final_audio(
     trace: &mut Trace,
 ) -> Result<(), ApiError> {
     let content_type = crate::protocol::openai::speech::response_content_type(&audio);
-    send_chunk(lane, audio.into_data(), Some(content_type), true, trace).await
+    send_chunk(
+        lane,
+        audio.into_data(),
+        Some(content_type),
+        FrameEnd::Success,
+        trace,
+    )
+    .await
 }
 async fn send_chunk(
     lane: &Lane<'_>,
     bytes: Bytes,
     audio_content_type: Option<&'static str>,
-    final_frame: bool,
+    end: FrameEnd,
     trace: &mut Trace,
 ) -> Result<(), ApiError> {
     trace.stage(Stage::Delivery);
@@ -366,15 +385,15 @@ async fn send_chunk(
     // Publication freezes advancement; acknowledgement alone proves body handoff.
     lane.state.published.store(true, Ordering::Release);
     trace.publishing();
-    if final_frame {
-        *lane.state.final_handoff.lock().expect("final handoff") = FinalHandoff::Queued;
+    if end == FrameEnd::Success {
+        lane.state.handoff.lock().expect("body handoff").final_frame = FinalHandoff::Queued;
     }
 
     lane.tx
         .send(Message::Chunk(Chunk {
             bytes,
             ack,
-            final_frame,
+            end,
             audio_content_type,
         }))
         .await
@@ -397,7 +416,7 @@ async fn send_chunk(
         ApiError::upstream()
     })?;
 
-    trace.handoff(final_frame);
+    trace.handoff(end == FrameEnd::Success);
     Ok(())
 }
 /// The work behind one response body: Generation's attempt chain or a

@@ -1,7 +1,9 @@
 //! SSE output state: one encoder, prepared batch context and coalescing.
 use super::*;
 use crate::{
-    adapter::ClientEncoder, execution::report::EncodedBatch, protocol::fidelity::FidelityRecords,
+    adapter::ClientEncoder,
+    execution::report::EncodedBatch,
+    protocol::{fidelity::FidelityRecords, stream::SseError},
 };
 use bytes::Bytes;
 
@@ -37,6 +39,7 @@ pub(super) struct StreamDelivery {
     padding: Option<Obfuscation>,
     encoder: Option<ClientEncoder>,
     coalescer: Option<coalescing::Coalescer>,
+    reserved_content: Option<StreamPrefix>,
 }
 
 impl StreamDelivery {
@@ -48,6 +51,7 @@ impl StreamDelivery {
             coalescer: None,
             prepared_source: None,
             deferred_evidence: EvidenceDelta::default(),
+            reserved_content: None,
         }
     }
 
@@ -59,9 +63,31 @@ impl StreamDelivery {
         }
         self.padding = None;
     }
+
+    fn reserve_for_error(&mut self, limits: SseLimits, frames: &[Bytes]) -> Result<(), SseError> {
+        if let Some(content) = &mut self.reserved_content {
+            content.frames += frames.len();
+            content.bytes += frames.iter().map(Bytes::len).sum::<usize>();
+            // Gateway errors are small, sanitized envelopes. A fully encoded
+            // EOF terminal batch can use this space; partial output cannot.
+            if content.frames > limits.max_events.saturating_sub(1).max(1)
+                || content.bytes > limits.max_wire_bytes - (limits.max_wire_bytes / 4).min(512)
+            {
+                return Err(SseError::Limit);
+            }
+        }
+        Ok(())
+    }
 }
 
 impl ResponseDelivery {
+    pub fn with_error_reserve(mut self) -> Self {
+        if let OutputMode::Sse(stream) = &mut self.output {
+            stream.reserved_content = Some(StreamPrefix::default());
+        }
+        self
+    }
+
     pub fn with_coalescing(mut self, policy: Option<DeltaCoalescing>) -> Self {
         if let OutputMode::Sse(stream) = &mut self.output {
             stream.coalescer = policy.map(coalescing::Coalescer::new);
@@ -160,7 +186,7 @@ impl ResponseDelivery {
             self.prepare(attempt, events).map(Some)
         })();
         if result.is_err() {
-            self.projection.phase = ProjectionPhase::Rejected;
+            self.reject_projection();
         }
         result
     }
@@ -208,7 +234,7 @@ impl ResponseDelivery {
             Ok(self.checked_output(frames, evidence))
         })();
         if result.is_err() {
-            self.projection.phase = ProjectionPhase::Rejected;
+            self.reject_projection();
         }
         result
     }
@@ -411,11 +437,11 @@ impl ResponseDelivery {
             let mut evidence = prepared.evidence;
             encoder.update_metadata(prepared.context.metadata.clone())?;
             evidence.extend(encoder.take_evidence());
-            if prepared
+            let terminal = prepared
                 .events
                 .iter()
-                .any(|e| matches!(e, StreamEvent::Terminal { .. }))
-            {
+                .any(|e| matches!(e, StreamEvent::Terminal { .. }));
+            if terminal {
                 let mut current = evidence.clone();
                 current.extend(stream.deferred_evidence.clone());
                 encoder.set_notice(
@@ -429,6 +455,9 @@ impl ResponseDelivery {
                 frames.extend(encoder.encode(event, &prepared.context.fidelity)?);
             }
             evidence.extend(encoder.take_evidence());
+            if !terminal {
+                stream.reserve_for_error(self.limits, &frames)?;
+            }
             if self.client.protocol() == ClientProtocol::Chat && !stream.options.usage() {
                 evidence.retain(|effect| {
                     !effect.semantic_field().is_usage()
@@ -451,7 +480,7 @@ impl ResponseDelivery {
             Ok((frames, evidence))
         })();
         if result.is_err() {
-            self.projection.phase = ProjectionPhase::Rejected;
+            self.reject_projection();
             if let Ok(stream) = self.output.stream_mut()
                 && let Some(e) = &mut stream.encoder
             {
@@ -479,35 +508,40 @@ impl ResponseDelivery {
         }
     }
 
-    /// End a stream with a classified protocol error, never a fabricated Response
-    /// or successful terminal. Chat gets an error chunk without `[DONE]`.
-    pub fn fail_stream(&mut self, error: &serde_json::Value) -> Result<EncodedBatch, AttemptError> {
-        let result = (|| {
-            self.ready()?;
-            if self.flush_deadline().is_some() {
-                return Err(AttemptError::Delivery(
-                    crate::execution::attempt::DeliveryReason::PendingContentNeedsDrain,
-                ));
-            }
-            let notice = self.report.notice(View::ErrorDelivery);
-            let stream = self.output.stream_mut()?;
-            let frames = self.client.failure_frames(
-                stream.encoder.as_mut(),
-                error,
-                self.limits,
-                notice.as_ref(),
-            )?;
-            if let Some(c) = &mut stream.coalescer {
-                c.close();
-            }
-            self.projection.phase = ProjectionPhase::Rejected;
-            Ok(self
-                .report
-                .batch(View::ErrorDelivery, frames, EvidenceDelta::default()))
-        })();
-        if result.is_err() {
-            self.projection.phase = ProjectionPhase::Rejected;
+    /// End with a protocol error after the prefix acknowledged by the body.
+    /// Chat gets an error chunk without `[DONE]`.
+    pub fn fail_stream(
+        &mut self,
+        error: &serde_json::Value,
+        prefix: StreamPrefix,
+    ) -> Result<EncodedBatch, AttemptError> {
+        if matches!(
+            self.projection.phase,
+            ProjectionPhase::Finalized | ProjectionPhase::Closed
+        ) {
+            return Err(AttemptError::Protocol(
+                crate::execution::attempt::ProtocolReason::DeliveryClosed,
+            ));
         }
-        result
+        if self.has_open_pending() {
+            return Err(AttemptError::Delivery(
+                crate::execution::attempt::DeliveryReason::PendingContentNeedsDrain,
+            ));
+        }
+        // One shot even if the error envelope cannot fit the remaining budget.
+        self.projection.phase = ProjectionPhase::Closed;
+        let notice = self.report.notice(View::ErrorDelivery);
+        let stream = self.output.stream_mut()?;
+        let frame = self.client.failure_frame(
+            error,
+            self.limits,
+            prefix.frames,
+            prefix.bytes,
+            notice.as_ref(),
+        )?;
+        stream.cancel();
+        Ok(self
+            .report
+            .batch(View::ErrorDelivery, vec![frame], EvidenceDelta::default()))
     }
 }

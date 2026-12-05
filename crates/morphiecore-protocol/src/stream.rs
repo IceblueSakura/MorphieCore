@@ -26,8 +26,8 @@ pub struct SseLimits {
     pub max_wire_bytes: usize,
     /// Maximum total event count permitted before terminating the stream.
     pub max_events: usize,
-    /// Aggregate decoded UTF-8 padding bytes; independent of wire and semantic budgets.
-    /// Zero forbids non-empty padding without disabling unpadded streams.
+    /// Aggregate untrusted UTF-8 padding at intake. Generated padding is part of
+    /// the outbound wire budget instead. Zero forbids non-empty source padding.
     pub max_obfuscation_bytes: usize,
 }
 
@@ -152,6 +152,8 @@ pub enum SseError {
     Http,
     #[error("SSE budget exceeded")]
     Limit,
+    #[error("upstream SSE padding budget exceeded")]
+    PaddingLimit,
     #[error("SSE event and JSON type disagree")]
     EventType,
     #[error("SSE decoder is closed or rejected")]

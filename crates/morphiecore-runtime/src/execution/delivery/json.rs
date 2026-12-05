@@ -36,7 +36,7 @@ impl ResponseDelivery {
             Ok((response, batch))
         })();
         if result.is_err() {
-            self.projection.phase = ProjectionPhase::Rejected;
+            self.reject_projection();
         }
         result
     }

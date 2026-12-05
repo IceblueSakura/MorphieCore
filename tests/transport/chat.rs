@@ -97,7 +97,7 @@ fn decoded_padding_has_an_aggregate_utf8_budget_and_poisoned_rejection() {
                 }
             }
         }
-        assert!(matches!(failure, Some(SseError::Limit)));
+        assert!(matches!(failure, Some(SseError::PaddingLimit)));
         assert!(matches!(limited.consume(&bytes), Err(SseError::Closed)));
         assert!(matches!(limited.finish(), Err(SseError::Closed)));
     }
@@ -429,7 +429,7 @@ fn malformed_late_or_unfinished_chat_streams_cannot_recover() {
 }
 
 #[test]
-fn chat_encoder_padding_limits_do_not_emit_done() {
+fn chat_encoder_keeps_padding_within_outbound_frame_and_wire_budgets() {
     let mut d = decoder();
     let mut events = vec![];
     for v in wire::events(2) {
@@ -455,7 +455,10 @@ fn chat_encoder_padding_limits_do_not_emit_done() {
     let mut encoder = ChatSseEncoder::new(
         r.metadata.clone(),
         Contract::full(),
-        SseLimits::default(),
+        SseLimits {
+            max_obfuscation_bytes: 0, // Intake only.
+            ..Default::default()
+        },
         padded.clone(),
         Obfuscation::Seeded([3; 32]),
     )
@@ -477,10 +480,6 @@ fn chat_encoder_padding_limits_do_not_emit_done() {
     decoded.finish().unwrap();
     assert_eq!(decoded.materialize().unwrap().semantic, r.semantic);
     for limits in [
-        SseLimits {
-            max_obfuscation_bytes: 0,
-            ..Default::default()
-        },
         SseLimits {
             max_event_bytes: 1,
             ..Default::default()

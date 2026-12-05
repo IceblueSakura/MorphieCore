@@ -102,23 +102,29 @@ async fn deliver_failure(
             .state
             .published
             .load(std::sync::atomic::Ordering::Acquire)
-        || lane.state.error_delivered()
-        || !lane.state.final_open()
+        || lane.state.failure_prefix().is_none()
     {
         return Ok(());
     }
-    flush_pending(lane, delivery, trace).await?;
+    if delivery.has_open_pending() {
+        match delivery.flush_pending() {
+            Ok(frames) => send_frames(lane, delivery, frames, trace).await?,
+            Err(error) => trace.projection_error(ConversionBoundary::EventEncode, &error),
+        }
+    }
     let body = if delivery.is_messages() {
         failure.messages_error().1
     } else {
         failure.body()
     };
-    let frames = delivery.fail_stream(&body).map_err(|error| {
+    let Some(prefix) = lane.state.failure_prefix() else {
+        return Ok(());
+    };
+    let frames = delivery.fail_stream(&body, prefix).map_err(|error| {
         trace.projection_error(ConversionBoundary::EventEncode, &error);
         failure
     })?;
     crate::body::send_error_frames(lane, frames, trace).await?;
-    lane.state.deliver_error();
     Ok(())
 }
 #[allow(clippy::too_many_arguments)]
@@ -644,6 +650,7 @@ pub(crate) async fn produce_candidate(
         stream,
     )
     .with_report(trace.report.clone())
+    .with_error_reserve()
     .with_request(&candidate.endpoint, request, original)
     .with_tool_delivery(tool_delivery.cloned().unwrap_or_default())
     .with_coalescing(stream.then_some(limits.delta_coalescing).flatten());

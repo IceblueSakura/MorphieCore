@@ -176,7 +176,7 @@ Affinity is an advisory, success-updated preference scoped by authenticated Agen
 
 Delivery lifecycle and event streaming are coordinated by [`ResponseDelivery`](../../crates/morphiecore-runtime/src/execution/delivery.rs) under [`SseLimits`](../../crates/morphiecore-protocol/src/stream.rs):
 - **Pre-publication holding:** Bounded lifecycle-only frames wait for content while the one same-target retry remains possible.
-- **Publication freeze:** Flushing frames irreversibly prohibits another send. Every later failure, including transport, malformed, byte-limit, attempt or exchange deadline and shutdown, drains validated pending content and then ends the stream with exactly one protocol error frame followed by a clean body end, which is never a success terminal. Deadline and shutdown framing is bounded to 2 s; when the frame cannot be encoded or handed off, the transport is aborted instead.
+- **Publication freeze:** Flushing frames irreversibly prohibits another upstream send. After failure, drain validated content that still fits, then end with one protocol error frame and a clean body end, never a success terminal. Production Generation delivery reserves room inside its wire and event budgets for the error. It frames the error from the acknowledged prefix, even when normal encoding has already failed. Failure handoff is bounded to 2 s; if the error does not fit or cannot be handed off, abort the transport.
 - **Honest completion:** Validated upstream EOF gates the successful terminal, not earlier content frames.
 - **Final handoff:** Final-frame acceptance and cancellation share one fence. Before acceptance, cancellation revokes delivery; afterward only synchronous completion checks, health/affinity settlement and diagnostics remain. Acceptance alone never makes a failed or neutral operation successful.
 
@@ -188,6 +188,8 @@ Codecs validate and reduce upstream events in source order, emitting legal targe
 - Preserves delta ordering, call identities, and signature attachments.
 - Emits block openers before deltas, and closes blocks before terminal events.
 - Interleaving tool calls and text parts are serialized to conform to target grammar.
+
+OpenAI intake bounds untrusted padding separately from the total wire size. Locally generated obfuscation stays enabled by default and counts in full against outbound event and wire limits. It has no separate cumulative quota that depends on source fragment count.
 
 Responses opens with exactly one `response.created`, including when its actual status is `queued`.
 
@@ -225,8 +227,8 @@ MorphieCore operates behind a loopback-bound reverse proxy:
 #### Optional delta coalescing
 
 Configured via [`DeltaCoalescing`](../../crates/morphiecore-runtime/src/execution/delivery/coalescing.rs) (default 50 ms / 16 KiB bounds):
-- Merges consecutive adjacent `PartKind::Text` fragments into larger downstream frames.
-- Flushes immediately upon non-text events, usage reports, or timer expiration.
+- Merges adjacent nonempty text deltas and, for OpenAI delivery, function-argument and custom-tool-input deltas for the same item and part without changing their bytes. The first content delta is not buffered.
+- Flushes at deadlines and before owner, metadata, fidelity, or event boundaries; deltas with logprobs do not merge. This reduces frame and padding overhead but is not required for correctness.
 
 ### Video job authority
 
