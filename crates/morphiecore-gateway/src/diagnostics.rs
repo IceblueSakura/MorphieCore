@@ -3,9 +3,9 @@ mod local;
 pub(super) mod request;
 pub(crate) mod upstream;
 use crate::execution::AttemptError;
-pub(crate) use local::Sink;
 pub use local::{DiagnosticsConfig, LogLevel};
 pub(super) use local::{Fields, Link};
+pub(crate) use local::{Sink, timestamp_us};
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
@@ -103,6 +103,10 @@ pub(super) struct Trace {
     handoff: Handoff,
 }
 impl Trace {
+    pub(super) fn routing_span(&self) -> Span {
+        self.operation_span.clone()
+    }
+
     pub(super) fn for_request(sink: Option<&Sink>, request: &axum::extract::Request) -> Self {
         let mut trace = Self::build(
             sink,

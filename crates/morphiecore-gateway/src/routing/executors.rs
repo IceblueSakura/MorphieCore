@@ -12,6 +12,9 @@ use std::{
 };
 use tokio::time::Instant;
 mod bindings;
+mod diagnostics;
+pub(crate) use diagnostics::CandidateLog;
+use diagnostics::Phase;
 type Key = [u8; 32];
 
 /// Account identity excludes origin; target identity includes operation and model.
@@ -130,6 +133,7 @@ struct Cooling {
     until: Instant,
     source: &'static str,
     material_revision: Option<u64>,
+    release_reported: bool,
 }
 impl Cooling {
     fn superseded(self, class: Class, material: Option<u64>) -> bool {
@@ -146,6 +150,25 @@ struct Health {
     last_failure: Option<Instant>,
     constraints: BTreeMap<Class, Cooling>,
     latest_material: Option<u64>,
+}
+impl Health {
+    fn report_auth_release(&mut self, now: Instant, log: Option<CandidateLog<'_>>) {
+        let (Some(log), Some(cooling)) = (log, self.constraints.get_mut(&Class::Auth)) else {
+            return;
+        };
+        if cooling.release_reported {
+            return;
+        }
+        let reason = if cooling.until <= now {
+            "expired"
+        } else if cooling.superseded(Class::Auth, self.latest_material) {
+            "credential_replaced"
+        } else {
+            return;
+        };
+        cooling.release_reported = true;
+        log.cooldown(Class::Auth, Phase::Released(reason), cooling.until, now);
+    }
 }
 struct State {
     health: HashMap<Key, Health>,
@@ -172,12 +195,8 @@ fn remaining(until: Instant, now: Instant) -> u64 {
     let delay = until.saturating_duration_since(now);
     delay.as_secs() + u64::from(delay.subsec_nanos() != 0)
 }
-fn blocking(
-    state: &State,
-    scopes: &Scopes,
-    now: Instant,
-) -> Option<(Option<Instant>, Observation)> {
-    let mut latest: Option<(Instant, Observation)> = None;
+fn blocking(state: &State, scopes: &Scopes, now: Instant) -> Option<(Instant, Class, Observation)> {
+    let mut latest: Option<(Instant, Class, Observation)> = None;
     let mut rate_only = true;
     for (index, key) in scopes.0.iter().enumerate() {
         let Some(health) = state.health.get(key) else {
@@ -191,10 +210,11 @@ fn blocking(
             rate_only &= class.rate_or_quota();
             if latest
                 .as_ref()
-                .is_none_or(|(until, _)| *until < cooling.until)
+                .is_none_or(|(until, _, _)| *until < cooling.until)
             {
                 latest = Some((
                     cooling.until,
+                    *class,
                     Observation {
                         reason: "cooling",
                         scope,
@@ -206,13 +226,13 @@ fn blocking(
             }
         }
     }
-    latest.map(|(until, mut observation)| {
+    latest.map(|(until, class, mut observation)| {
         observation.rate_or_quota_only = rate_only;
-        (Some(until), observation)
+        (until, class, observation)
     })
 }
 fn blocked(state: &State, scopes: &Scopes, now: Instant) -> Option<Observation> {
-    blocking(state, scopes, now).map(|(_, observation)| observation)
+    blocking(state, scopes, now).map(|(_, _, observation)| observation)
 }
 fn delay(
     policy: &RecoveryPolicy,
@@ -282,7 +302,13 @@ impl Executors {
             .get(candidate.provider.id.as_str())
             .unwrap_or(&self.defaults)
     }
-    pub(crate) fn verified_material(&self, scopes: &Scopes, revision: u64) {
+    pub(crate) fn verified_material(
+        &self,
+        scopes: &Scopes,
+        revision: u64,
+        now: Instant,
+        log: Option<CandidateLog<'_>>,
+    ) {
         let mut state = self.state.lock().expect("executor state");
         let health = state.health.entry(scopes.0[0]).or_default();
         health.latest_material = Some(
@@ -290,6 +316,7 @@ impl Executors {
                 .latest_material
                 .map_or(revision, |old| old.max(revision)),
         );
+        health.report_auth_release(now, log);
     }
     pub(crate) fn observe(
         &self,
@@ -319,7 +346,7 @@ impl Executors {
         let candidate = candidates
             .iter()
             .find(|c| c.as_ref().cache_scope().as_str() == preferred)?;
-        let until = blocking(&state, &candidate.as_ref().health, now)?.0?;
+        let until = blocking(&state, &candidate.as_ref().health, now)?.0;
         (until.saturating_duration_since(now) <= max_wait).then_some(until)
     }
     pub(crate) fn order<T: AsRef<BoundCandidate>>(
@@ -351,6 +378,20 @@ impl Executors {
     pub(crate) fn unavailable(&self, scopes: &Scopes, now: Instant) -> Option<Observation> {
         blocked(&self.state.lock().expect("executor state"), scopes, now)
     }
+    pub(crate) fn check_route(
+        &self,
+        scopes: &Scopes,
+        now: Instant,
+        log: CandidateLog<'_>,
+    ) -> Option<Observation> {
+        let mut state = self.state.lock().expect("executor state");
+        if let Some(health) = state.health.get_mut(&scopes.0[0]) {
+            health.report_auth_release(now, Some(log));
+        }
+        let (until, class, observation) = blocking(&state, scopes, now)?;
+        log.cooldown(class, Phase::Blocked, until, now);
+        Some(observation)
+    }
     /// Successful delivery updates an advisory preference. Live cooldowns survive
     /// concurrent successes; verified replacement only releases old auth material.
     pub(crate) fn completed(
@@ -358,10 +399,12 @@ impl Executors {
         candidate: &BoundCandidate,
         binding: Option<&PreferenceKey>,
         now: Instant,
+        log: Option<CandidateLog<'_>>,
     ) {
         let mut state = self.state.lock().expect("executor state");
         for key in &candidate.health.0 {
             if let Some(health) = state.health.get_mut(key) {
+                health.report_auth_release(now, log);
                 health.constraints.retain(|class, cooling| {
                     cooling.until > now && !cooling.superseded(*class, health.latest_material)
                 });
@@ -393,6 +436,7 @@ impl Executors {
                 material_revision,
             }],
             at,
+            None,
         )
     }
     /// One backoff advance per affected scope, even when two attempts differ.
@@ -401,12 +445,14 @@ impl Executors {
         candidate: &BoundCandidate,
         failures: &[FailureObservation],
         now: Instant,
+        log: Option<CandidateLog<'_>>,
     ) -> Option<Observation> {
         self.record_target_failures(
             candidate.provider.id.as_str(),
             &candidate.health,
             failures,
             now,
+            log,
         )
     }
     pub(crate) fn record_target_failures(
@@ -415,6 +461,7 @@ impl Executors {
         scopes: &Scopes,
         failures: &[FailureObservation],
         now: Instant,
+        log: Option<CandidateLog<'_>>,
     ) -> Option<Observation> {
         let policy = self.policies.get(provider).unwrap_or(&self.defaults);
         let mut state = self.state.lock().expect("executor state");
@@ -455,6 +502,7 @@ impl Executors {
                 health.failures = health.failures.saturating_add(1).max(1);
             }
             health.last_failure = Some(health.last_failure.map_or(last, |old| old.max(last)));
+            health.report_auth_release(now, log);
             for (failure, class) in selected {
                 let (delay, source) =
                     delay(policy, class, health.failures, failure.error.retry_after);
@@ -462,12 +510,31 @@ impl Executors {
                     until: failure.at + delay,
                     source,
                     material_revision: failure.material_revision,
+                    release_reported: false,
                 };
-                if let Some(previous) = health.constraints.get(&class)
+                let previous = health.constraints.get(&class);
+                if let Some(previous) = previous
                     && previous.until > cooling.until
                 {
                     cooling.until = previous.until;
                     cooling.source = previous.source;
+                }
+                if class == Class::Auth
+                    && let Some(log) = log
+                    && cooling.until > now
+                {
+                    let phase = match previous.filter(|previous| {
+                        previous.until > now && !previous.superseded(class, health.latest_material)
+                    }) {
+                        None => Some(Phase::Started(failure.at)),
+                        Some(previous) if previous.until < cooling.until => {
+                            Some(Phase::Extended(failure.at))
+                        }
+                        Some(_) => None,
+                    };
+                    if let Some(phase) = phase {
+                        log.cooldown(class, phase, cooling.until, now);
+                    }
                 }
                 health.constraints.insert(class, cooling);
             }

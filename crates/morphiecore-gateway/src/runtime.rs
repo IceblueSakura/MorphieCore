@@ -379,7 +379,7 @@ mod tests {
                 .observe(Some("fixture-agent"), "fixture-model", Some("session"));
         gate.state
             .executors
-            .completed(&selected[1].candidate, binding.as_ref(), now);
+            .completed(&selected[1].candidate, binding.as_ref(), now, None);
         assert_eq!(
             gate.state
                 .executors

@@ -218,6 +218,12 @@ async fn send(
     profile: GenerationApi,
     body: &Value,
 ) -> Result<bytes::Bytes, axum::Error> {
+    let response = request(gate, profile, body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    to_bytes(response.into_body(), 1 << 20).await
+}
+
+async fn request(gate: &Gateway, profile: GenerationApi, body: &Value) -> axum::response::Response {
     let mut body = body.clone();
     if body["stream"] != true {
         body.as_object_mut().unwrap().shift_remove("stream_options");
@@ -227,8 +233,7 @@ async fn send(
     } else {
         "/v1/responses"
     };
-    let response = gate
-        .router()
+    gate.router()
         .oneshot(
             HttpRequest::builder()
                 .method("POST")
@@ -242,9 +247,66 @@ async fn send(
                 .unwrap(),
         )
         .await
-        .unwrap();
-    assert_eq!(response.status(), axum::http::StatusCode::OK);
-    to_bytes(response.into_body(), 1 << 20).await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn upstream_auth_failure_and_blocked_request_log_the_account_cooldown() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let router = Router::new().route(
+        "/upstream",
+        post(|| async { (StatusCode::UNAUTHORIZED, "synthetic private error") }),
+    );
+    let _listener = Listener(tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    }));
+    let profile = GenerationApi::Responses;
+    let mut gate = gateway(&origin, profile, Dialect::Standard);
+    let (sink, records) = crate::diagnostics::Sink::memory_at(LogLevel::Info);
+    Arc::get_mut(&mut gate.state).unwrap().diagnostics = Some(sink);
+    let input = json!({"model":"public","input":"hello"});
+    for status in [StatusCode::BAD_GATEWAY, StatusCode::SERVICE_UNAVAILABLE] {
+        let response = request(&gate, profile, &input).await;
+        assert_eq!(response.status(), status);
+        to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    }
+    let logs = records.logs();
+    let cooldowns: Vec<_> = logs
+        .iter()
+        .filter(|record| record["name"] == "gateway.routing.cooldown")
+        .collect();
+    let [start, blocked] = cooldowns.as_slice() else {
+        panic!("expected one start and one block: {cooldowns:?}");
+    };
+    let start = &start["attributes"];
+    let blocked = &blocked["attributes"];
+    assert_eq!(start["cooldown.phase"], "started");
+    assert_eq!(blocked["cooldown.phase"], "blocked");
+    assert!(start["request_id"].is_string() && blocked["request_id"].is_string());
+    assert_ne!(start["request_id"], blocked["request_id"]);
+    let delay = start["cooldown.expires_at_us"].as_u64().unwrap()
+        - start["cooldown.failure_at_us"].as_u64().unwrap();
+    assert!(delay.abs_diff(1_800_000_000) <= 1);
+    for event in [start, blocked] {
+        assert_eq!(event["provider"], "fixture");
+        assert_eq!(event["cooldown.class"], "auth");
+        assert_eq!(event["cooldown.scope"], "account");
+    }
+    assert_eq!(
+        records
+            .milestones()
+            .iter()
+            .filter(|event| event["name"] == "gateway.upstream.sent")
+            .count(),
+        1,
+        "admission must not send again"
+    );
+    assert!(
+        !serde_json::to_string(&logs)
+            .unwrap()
+            .contains("synthetic private error")
+    );
 }
 
 #[tokio::test]

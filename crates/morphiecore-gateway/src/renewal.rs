@@ -26,13 +26,18 @@ impl RenewalTrace {
         Self { span, dispatch }
     }
 
-    fn finish(&mut self, outcome: &'static str) {
+    fn finish(&mut self, outcome: &'static str, renewed: Option<&RenewalAccount>) {
         if let Some(span) = self.span.take() {
             tracing::dispatcher::with_default(&self.dispatch, || {
                 span.record("morphiecore.outcome", outcome);
                 tracing::info!(name: "gateway.credential.caller_finished",
                     target: "morphiecore.credential", parent: &span,
-                    { morphiecore.outcome = outcome }, "renewal caller ended");
+                    {
+                        morphiecore.outcome = outcome,
+                        profile = renewed.map(|account| account.binding.profile()),
+                        provider = renewed.and_then(|account| account.provider.as_deref()),
+                        account = renewed.and_then(|account| account.name.as_deref()),
+                    }, "renewal caller ended");
                 drop(span);
             });
         }
@@ -41,7 +46,7 @@ impl RenewalTrace {
 
 impl Drop for RenewalTrace {
     fn drop(&mut self) {
-        self.finish("cancelled");
+        self.finish("cancelled", None);
     }
 }
 
@@ -166,7 +171,7 @@ impl Gateway {
                         }
                     }
                 };
-                trace.finish(outcome);
+                trace.finish(outcome, (outcome == "renewed").then_some(&*account));
             }
             #[cfg(test)]
             self.state.oauth_scan_complete.notify_waiters();

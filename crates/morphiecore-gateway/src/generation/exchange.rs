@@ -5,7 +5,7 @@ use crate::{
     diagnostics::{Outcome, Stage, Trace},
     generation::intake,
     protocol::GenerationRequestEnvelope as Request,
-    routing::executors::{Executors, PreferenceKey},
+    routing::executors::{CandidateLog, Executors, PreferenceKey},
 };
 use axum::response::Response;
 use std::{
@@ -20,21 +20,24 @@ struct HealthAttempt<'a> {
     executors: Option<&'a Executors>,
     candidate: &'a crate::BoundCandidate,
     state: &'a Status,
+    log: CandidateLog<'a>,
 }
 impl HealthAttempt<'_> {
-    fn failed(&self, error: ApiError) -> Option<crate::routing::executors::Observation> {
+    fn failed(&self, error: ApiError) {
         let failures = self.state.take_failures(Some(error));
-        self.executors?
-            .record_failures(self.candidate, &failures, Instant::now())
+        self.record(&failures);
+    }
+    fn record(&self, failures: &[crate::routing::executors::FailureObservation]) {
+        if let Some(executors) = self.executors {
+            executors.record_failures(self.candidate, failures, Instant::now(), Some(self.log));
+        }
     }
 }
 impl Drop for HealthAttempt<'_> {
     fn drop(&mut self) {
         let failures = self.state.take_failures(None);
-        if !failures.is_empty()
-            && let Some(executors) = self.executors
-        {
-            executors.record_failures(self.candidate, &failures, Instant::now());
+        if !failures.is_empty() {
+            self.record(&failures);
         }
     }
 }
@@ -99,9 +102,12 @@ async fn prepare_attempt<'r>(
         .expect("failure state")
         .material_revision = revision;
     if let Some(revision) = revision {
-        runtime
-            .executors
-            .verified_material(&candidate.health, revision);
+        runtime.executors.verified_material(
+            &candidate.health,
+            revision,
+            Instant::now(),
+            Some(CandidateLog::generation(&trace.routing_span(), &candidate)),
+        );
     }
     let report = trace.report.clone();
     let failed = |error: crate::execution::AttemptError| {
@@ -192,6 +198,7 @@ async fn prepare_attempt<'r>(
 async fn usable_candidates(
     runtime: &Runtime,
     candidates: Vec<crate::runtime::PlannedCandidate>,
+    span: &tracing::Span,
 ) -> Result<Vec<crate::runtime::PlannedCandidate>, ApiError> {
     let mut usable = Vec::with_capacity(candidates.len());
     let mut unavailable = None;
@@ -199,9 +206,12 @@ async fn usable_candidates(
         match planned.candidate.secret.availability_for_request().await {
             Ok(revision) => {
                 if let Some(revision) = revision {
-                    runtime
-                        .executors
-                        .verified_material(&planned.candidate.health, revision);
+                    runtime.executors.verified_material(
+                        &planned.candidate.health,
+                        revision,
+                        Instant::now(),
+                        Some(CandidateLog::generation(span, &planned.candidate)),
+                    );
                 }
                 usable.push(planned);
             }
@@ -221,8 +231,9 @@ async fn select_candidates(
     candidates: Vec<crate::runtime::PlannedCandidate>,
     binding: Option<&PreferenceKey>,
     deadline: Instant,
+    span: &tracing::Span,
 ) -> Result<Vec<crate::runtime::PlannedCandidate>, ApiError> {
-    let mut candidates = usable_candidates(runtime, candidates).await?;
+    let mut candidates = usable_candidates(runtime, candidates, span).await?;
     if let Some(until) = runtime.executors.preferred_wait(
         binding,
         &candidates,
@@ -232,7 +243,7 @@ async fn select_candidates(
         tokio::time::sleep_until(until.min(deadline)).await;
         // Re-read lifecycle and material, then recheck cooldowns.
         // This request never waits through a second cooldown.
-        candidates = usable_candidates(runtime, candidates).await?;
+        candidates = usable_candidates(runtime, candidates, span).await?;
     }
     if Instant::now() >= deadline {
         return Err(ApiError::timeout());
@@ -253,14 +264,21 @@ pub(crate) async fn produce_chain(
     trace: &mut Trace,
 ) -> Result<(), ApiError> {
     let state = lane.state;
+    let route_span = trace.routing_span();
     let (runtime, candidates, mut observed, binding) = match source {
         Upstreams::Http {
             runtime,
             candidates,
             binding,
         } => {
-            let candidates =
-                select_candidates(&runtime, candidates, binding.as_ref(), deadline).await?;
+            let candidates = select_candidates(
+                &runtime,
+                candidates,
+                binding.as_ref(),
+                deadline,
+                &route_span,
+            )
+            .await?;
             (Some(runtime), candidates, None, binding)
         }
         #[cfg(test)]
@@ -293,10 +311,12 @@ pub(crate) async fn produce_chain(
         if Instant::now() >= deadline {
             return Err(ApiError::timeout());
         }
+        let log = CandidateLog::generation(&route_span, &candidate);
         if let Some(runtime) = &runtime
-            && let Some(observation) = runtime
-                .executors
-                .unavailable(&candidate.health, Instant::now())
+            && let Some(observation) =
+                runtime
+                    .executors
+                    .check_route(&candidate.health, Instant::now(), log)
         {
             any_blocked = true;
             rate_only &= observation.rate_or_quota_only;
@@ -312,6 +332,7 @@ pub(crate) async fn produce_chain(
             executors: runtime.as_ref().map(|runtime| &runtime.executors),
             candidate: &candidate,
             state,
+            log,
         };
         let recovery_budget = runtime.as_ref().map_or(Duration::ZERO, |runtime| {
             Duration::from_millis(runtime.executors.policy(&candidate).recovery_timeout_ms)
@@ -492,6 +513,7 @@ pub(crate) async fn produce_chain(
                                         &candidate,
                                         binding.as_ref(),
                                         Instant::now(),
+                                        Some(health.log),
                                     );
                                 }
                                 None
@@ -501,13 +523,9 @@ pub(crate) async fn produce_chain(
                                 Some(error.diagnostic_code())
                             }
                             intake::Completion::Neutral => {
-                                if let Some(executors) = health.executors {
+                                if health.executors.is_some() {
                                     let failures = state.take_failures(None);
-                                    executors.record_failures(
-                                        &candidate,
-                                        &failures,
-                                        Instant::now(),
-                                    );
+                                    health.record(&failures);
                                 }
                                 None
                             }
@@ -772,7 +790,7 @@ async fn bound_cooldown_wait_is_single_cancellable_and_deadline_clipped() {
             .executors
             .observe(Some("agent"), "model", Some("session"))
             .unwrap();
-        runtime.executors.completed(&a, Some(&initial), now);
+        runtime.executors.completed(&a, Some(&initial), now, None);
         if mode != "ready" {
             runtime.executors.failed(
                 &a,
@@ -796,7 +814,9 @@ async fn bound_cooldown_wait_is_single_cancellable_and_deadline_clipped() {
             .collect();
         let deadline = now + Duration::from_secs(if mode == "deadline" { 2 } else { 20 });
         {
-            let selection = select_candidates(runtime, candidates, binding.as_ref(), deadline);
+            let span = tracing::Span::none();
+            let selection =
+                select_candidates(runtime, candidates, binding.as_ref(), deadline, &span);
             tokio::pin!(selection);
             let polled = futures_util::poll!(&mut selection);
             if matches!(mode, "ready" | "unbound" | "disabled" | "long") {
@@ -1021,10 +1041,12 @@ async fn recorded_interruption_survives_cleanup_without_extending_its_cooldown()
         let entry = gate.state.entries.values().next().unwrap();
         let candidate = &entry.candidates[0];
         let state = Status::default();
+        let span = tracing::Span::none();
         let attempt = HealthAttempt {
             executors: Some(&gate.state.executors),
             candidate,
             state: &state,
+            log: CandidateLog::generation(&span, candidate),
         };
         state.observe_failure(ApiError::failure(400, b"", None));
         let interruption =
@@ -1063,10 +1085,13 @@ fn interrupted_error_delivery_keeps_only_observed_upstream_failure() {
     let entry = gate.state.entries.values().next().unwrap();
     let candidate = &entry.candidates[0];
     let state = Status::default();
+    let span = tracing::Span::none();
+    let log = CandidateLog::generation(&span, candidate);
     let attempt = HealthAttempt {
         executors: Some(&gate.state.executors),
         candidate,
         state: &state,
+        log,
     };
     // A normal cancellation has no failure to invent.
     drop(attempt);
@@ -1080,6 +1105,7 @@ fn interrupted_error_delivery_keeps_only_observed_upstream_failure() {
         executors: Some(&gate.state.executors),
         candidate,
         state: &state,
+        log,
     };
     state.observe_failure(ApiError::transport_fact(
         crate::transport::http::TransportError::Interrupted,

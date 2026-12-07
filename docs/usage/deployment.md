@@ -126,6 +126,8 @@ Enable [`diagnostics.log_file`](gateway-configuration.md#failure-diagnostics) an
 
 Each line is a JSON object with `kind` (`event`, `milestone`, or `span`), `name`, `level`, epoch microseconds `time_us`, and an `attributes` object. Correlated rows carry `trace_id` and `span_id`; child rows also have `parent_span_id`. Use `attributes.request_id` to locate a gateway request. Private failure context is opt-in and may appear under `body`; select metadata instead of dumping whole records.
 
+For an upstream authentication failure followed by `503` responses, look for `gateway.routing.cooldown` at `info` level. The `cooldown.phase` values `started` and `extended` report the auth failure time and effective deadline; `blocked` links a candidate skip to its request and reports the blocking class and scope. `released` reports the first observation of auth cooldown expiry (`expired`) or verified replacement before expiry (`credential_replaced`), not a successful inference or a background timer event. `cooldown.failure_at_us` and `cooldown.expires_at_us` are wall-clock estimates for correlation; routing uses monotonic time. Match successful `gateway.credential.caller_finished` events by Provider and configured account name when available. The events do not include credential material or upstream error bodies.
+
 ```sh
 tail -n 100 events.jsonl | jq -c '{time_us, name, level, request_id: .attributes.request_id, error: .attributes["error.type"]}'
 ```

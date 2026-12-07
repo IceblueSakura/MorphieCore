@@ -86,9 +86,15 @@ async fn select(
         StatusCode::SERVICE_UNAVAILABLE,
         crate::error::ErrorKind::Unavailable,
     );
+    let span = admitted.routing_span();
     for candidate in candidates {
         let Some(scopes) = &candidate.health else {
             return Ok(candidate.clone());
+        };
+        let log = crate::routing::executors::CandidateLog {
+            span: &span,
+            provider: candidate.provider.id.as_str(),
+            account: candidate.account.as_deref(),
         };
         let deadline = admitted.deadline(
             &runtime.limits,
@@ -103,11 +109,16 @@ async fn select(
         {
             Ok(revision) => {
                 if let Some(revision) = revision {
-                    runtime.executors.verified_material(scopes, revision);
+                    runtime.executors.verified_material(
+                        scopes,
+                        revision,
+                        tokio::time::Instant::now(),
+                        Some(log),
+                    );
                 }
                 if runtime
                     .executors
-                    .unavailable(scopes, tokio::time::Instant::now())
+                    .check_route(scopes, tokio::time::Instant::now(), log)
                     .is_none()
                 {
                     return Ok(candidate.clone());

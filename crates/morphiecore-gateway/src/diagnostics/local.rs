@@ -85,7 +85,7 @@ fn serialize_fields<S: Serializer>(fields: &Fields, serializer: S) -> Result<S::
     map.end()
 }
 
-fn timestamp_us() -> u64 {
+pub(crate) fn timestamp_us() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

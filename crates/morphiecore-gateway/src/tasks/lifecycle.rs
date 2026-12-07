@@ -32,6 +32,9 @@ impl Admission {
                 .exchange_timeout
                 .min(Duration::from_millis(timeout_ms))
     }
+    pub(super) fn routing_span(&self) -> tracing::Span {
+        self.trace.routing_span()
+    }
     pub(super) async fn upload<H>(
         runtime: &Runtime,
         request: Request,

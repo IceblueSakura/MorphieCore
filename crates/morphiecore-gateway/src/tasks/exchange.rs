@@ -8,6 +8,7 @@ use crate::{
     diagnostics::{Stage, Trace, upstream::Response},
     execution::{AttemptError, attempt::ProtocolReason, task::PreparedTaskRequest},
     protocol::failure::{Observation, Resource, SourceFailureEvidence},
+    routing::executors::CandidateLog,
     transport::http::TransportError,
 };
 use tokio::time::Instant;
@@ -35,10 +36,18 @@ pub(super) async fn send_with_status<R>(
     trace.stage(Stage::Prepare);
     trace.executor(entry.provider.id.as_str());
     trace.named_account(entry.account.as_deref());
+    let span = trace.routing_span();
+    let log = CandidateLog {
+        span: &span,
+        provider: entry.provider.id.as_str(),
+        account: entry.account.as_deref(),
+    };
     let (secret, grant) = entry.secret.resolve_for_request().await?;
     let revision = grant.as_ref().map(|grant| grant.material_revision);
     if let (Some(scopes), Some(revision)) = (&entry.health, revision) {
-        runtime.executors.verified_material(scopes, revision);
+        runtime
+            .executors
+            .verified_material(scopes, revision, Instant::now(), Some(log));
     }
     let mut prepared = prepared
         .authorize(&entry.provider, &secret)
@@ -89,6 +98,7 @@ pub(super) async fn send_with_status<R>(
             scopes,
             &[failure],
             now,
+            Some(log),
         );
     }
     result

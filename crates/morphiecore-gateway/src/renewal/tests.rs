@@ -302,9 +302,12 @@ async fn duplicate_bindings_renew_without_requests_and_short_grants_are_rate_bou
         .unwrap()
         .unwrap();
     assert_eq!(revision, renewed.material_revision);
-    gate.state
-        .executors
-        .verified_material(&candidate.health, revision);
+    gate.state.executors.verified_material(
+        &candidate.health,
+        revision,
+        tokio::time::Instant::now(),
+        None,
+    );
     assert!(
         gate.state
             .executors
@@ -337,9 +340,12 @@ async fn duplicate_bindings_renew_without_requests_and_short_grants_are_rate_bou
         .await
         .unwrap()
         .unwrap();
-    gate.state
-        .executors
-        .verified_material(&candidate.health, revision);
+    gate.state.executors.verified_material(
+        &candidate.health,
+        revision,
+        tokio::time::Instant::now(),
+        None,
+    );
     assert!(
         gate.state
             .executors
@@ -647,6 +653,8 @@ async fn oauth_http_and_durable_rotation_share_body_free_exported_context() {
     let state = Arc::get_mut(&mut gate.state).unwrap();
     state.oauth_accounts = credentials.oauth_accounts;
     state.diagnostics = Some(sink.clone());
+    state.oauth_accounts[0].provider = Some("fixture-provider".into());
+    state.oauth_accounts[0].name = Some("fixture-account".into());
     let storage = tokio_util::task::TaskTracker::new();
     let scanned = gate.state.oauth_scan_complete.notified();
     tokio::pin!(scanned);
@@ -686,6 +694,16 @@ async fn oauth_http_and_durable_rotation_share_body_free_exported_context() {
         .find(|span| span["name"] == "gateway.credential.renewal")
         .unwrap();
     assert_eq!(renewal["attributes"]["morphiecore.outcome"], "renewed");
+    let logs = log_file.logs();
+    let caller = logs
+        .iter()
+        .find(|event| event["name"] == "gateway.credential.caller_finished")
+        .unwrap();
+    assert_eq!(caller["attributes"]["morphiecore.outcome"], "renewed");
+    assert_eq!(caller["attributes"]["provider"], "fixture-provider");
+    assert_eq!(caller["attributes"]["account"], "fixture-account");
+    assert_eq!(caller["attributes"]["profile"], "synthetic");
+    assert_eq!(caller["trace_id"], renewal["trace_id"]);
     let client: Vec<_> = spans
         .iter()
         .filter(|span| span["name"] == "credential.http")

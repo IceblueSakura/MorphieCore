@@ -39,6 +39,7 @@ fn fail(
             material_revision,
         }],
         at,
+        None,
     )
 }
 
@@ -51,8 +52,8 @@ fn preferences_are_bounded_success_updated_and_expire_without_lookup_renewal() {
         .observe(Some("agent"), "model", Some("session"))
         .unwrap();
     assert_eq!(state.state.lock().unwrap().affinity.len(), 0);
-    state.completed(&a, Some(&key), now);
-    state.completed(&a, Some(&key), now + Duration::from_secs(4));
+    state.completed(&a, Some(&key), now, None);
+    state.completed(&a, Some(&key), now + Duration::from_secs(4), None);
     let mut choices = [Arc::new(b.clone()), Arc::new(a.clone())];
     assert_eq!(
         state.order(Some(&key), &mut choices, now + Duration::from_secs(13)),
@@ -65,11 +66,11 @@ fn preferences_are_bounded_success_updated_and_expire_without_lookup_renewal() {
     );
     assert_eq!(choices[0].cache_scope(), b.cache_scope());
     // Completion needs no reservation; even an expired key can earn a new preference.
-    state.completed(&a, Some(&key), now + Duration::from_secs(15));
+    state.completed(&a, Some(&key), now + Duration::from_secs(15), None);
     let other = state
         .observe(Some("agent"), "model", Some("other"))
         .unwrap();
-    state.completed(&b, Some(&other), now + Duration::from_secs(16));
+    state.completed(&b, Some(&other), now + Duration::from_secs(16), None);
     assert_eq!(state.state.lock().unwrap().affinity.len(), 1);
     let mut choices = [Arc::new(b.clone()), Arc::new(a.clone())];
     assert_eq!(
@@ -80,7 +81,7 @@ fn preferences_are_bounded_success_updated_and_expire_without_lookup_renewal() {
         Executors::new(Duration::ZERO, 10, Default::default()),
         Executors::new(Duration::from_secs(10), 0, Default::default()),
     ] {
-        state.completed(&a, Some(&key), now);
+        state.completed(&a, Some(&key), now, None);
         assert_eq!(state.state.lock().unwrap().affinity.len(), 0);
     }
 }
@@ -91,7 +92,7 @@ fn account_affinity_is_agent_model_and_explicit_carrier_scoped() {
     let state = Executors::default();
     let now = Instant::now();
     let initial = state.observe(Some("agent"), "model", Some("session"));
-    state.completed(&a, initial.as_ref(), now);
+    state.completed(&a, initial.as_ref(), now, None);
     for (agent, model, conversation) in [
         (Some("other-agent"), "model", Some("session")),
         (Some("agent"), "other-model", Some("session")),
@@ -120,9 +121,9 @@ fn configured_order_is_default_and_successful_failover_earns_a_preference() {
     let mut choices = ordered();
     state.order(key.as_ref(), &mut choices, now);
     assert_eq!(choices[0].cache_scope(), b.cache_scope());
-    state.completed(&b, key.as_ref(), now);
+    state.completed(&b, key.as_ref(), now, None);
     let later = now + Duration::from_secs(1);
-    state.completed(&a, None, later);
+    state.completed(&a, None, later, None);
     let mut choices = ordered();
     state.order(key.as_ref(), &mut choices, later);
     assert_eq!(choices[0].cache_scope(), b.cache_scope());
@@ -130,7 +131,7 @@ fn configured_order_is_default_and_successful_failover_earns_a_preference() {
     state.order(None, &mut choices, later);
     assert_eq!(choices[0].cache_scope(), a.cache_scope());
     // Concurrent completions need no arbitration: the last successful one wins.
-    state.completed(&a, key.as_ref(), later);
+    state.completed(&a, key.as_ref(), later, None);
     let mut choices = ordered();
     state.order(key.as_ref(), &mut choices, later);
     assert_eq!(choices[0].cache_scope(), a.cache_scope());
@@ -185,7 +186,7 @@ fn recovery_backoff_is_bounded_and_success_resets_expired_failures() {
         now += Duration::from_secs(seconds);
         assert!(state.unavailable(&a.health, now).is_none());
     }
-    state.completed(&a, None, now);
+    state.completed(&a, None, now, None);
     assert_eq!(
         fail(&state, &a, ApiError::failure(503, b"", None), now, None)
             .unwrap()
@@ -214,6 +215,7 @@ fn merged_failures_retain_scopes_and_original_observation_times() {
             },
         ],
         now + Duration::from_secs(20),
+        None,
     );
     assert_eq!(
         state
@@ -239,6 +241,7 @@ fn merged_failures_retain_scopes_and_original_observation_times() {
             },
         ],
         now + Duration::from_secs(20),
+        None,
     );
     let next = now + Duration::from_secs(61);
     assert_eq!(
@@ -255,7 +258,7 @@ fn concurrent_success_does_not_erase_live_cooldown_or_escalate_its_backoff() {
     let now = Instant::now();
     let state = Executors::default();
     fail(&state, &a, ApiError::failure(503, b"", None), now, None);
-    state.completed(&a, None, now);
+    state.completed(&a, None, now, None);
     assert!(state.unavailable(&a.health, now).is_some());
     fail(
         &state,
@@ -278,20 +281,70 @@ fn verified_material_releases_only_old_auth_and_ignores_stale_401() {
     let (a, _) = candidates();
     let state = Executors::default();
     let now = Instant::now();
-    state.verified_material(&a.health, 1);
-    fail(&state, &a, ApiError::failure(401, b"", None), now, Some(1));
+    let (sink, records) = crate::diagnostics::Sink::memory_at(crate::LogLevel::Info);
+    let trace = crate::diagnostics::Trace::new(Some(&sink));
+    let span = trace.routing_span();
+    let log = CandidateLog {
+        span: &span,
+        provider: a.provider.id.as_str(),
+        account: Some("fixture-account"),
+    };
+    let auth = |at, revision| FailureObservation {
+        error: ApiError::failure(401, b"", None),
+        at,
+        material_revision: Some(revision),
+    };
+    state.verified_material(&a.health, 1, now, Some(log));
+    state.record_failures(&a, &[auth(now, 1)], now, Some(log));
     assert!(state.unavailable(&a.health, now).is_some());
-    state.verified_material(&a.health, 2);
-    assert!(state.unavailable(&a.health, now).is_none());
-    assert!(fail(&state, &a, ApiError::failure(401, b"", None), now, Some(1)).is_none());
-    fail(&state, &a, ApiError::failure(401, b"", None), now, Some(2));
-    state.completed(&a, None, now);
-    assert!(state.unavailable(&a.health, now).is_some());
-    fail(&state, &a, ApiError::failure(402, b"", None), now, Some(2));
-    state.verified_material(&a.health, 3);
+    let later = now + Duration::from_millis(1);
+    state.record_failures(&a, &[auth(later, 1)], later, Some(log));
+    state.verified_material(&a.health, 2, later, Some(log));
+    assert!(state.unavailable(&a.health, later).is_none());
     assert!(
-        state.unavailable(&a.health, now).is_some(),
+        state
+            .record_failures(&a, &[auth(later, 1)], later, Some(log))
+            .is_none()
+    );
+    state.record_failures(&a, &[auth(later, 2)], later, Some(log));
+    state.completed(&a, None, later, None);
+    assert!(state.unavailable(&a.health, later).is_some());
+    let expired = later + Duration::from_secs(1800);
+    assert!(state.check_route(&a.health, expired, log).is_none());
+    assert!(state.check_route(&a.health, expired, log).is_none());
+    fail(
+        &state,
+        &a,
+        ApiError::failure(402, b"", None),
+        expired,
+        Some(2),
+    );
+    state.verified_material(&a.health, 3, expired, Some(log));
+    assert!(
+        state.unavailable(&a.health, expired).is_some(),
         "rotation does not clear quota"
+    );
+    let records = records.logs();
+    let changes: Vec<_> = records
+        .iter()
+        .map(|event| {
+            let a = &event["attributes"];
+            assert_eq!(a["account"], "fixture-account");
+            (
+                a["cooldown.phase"].as_str().unwrap(),
+                a["cooldown.release_reason"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            ("started", None),
+            ("extended", None),
+            ("released", Some("credential_replaced")),
+            ("started", None),
+            ("released", Some("expired")),
+        ]
     );
 }
 
