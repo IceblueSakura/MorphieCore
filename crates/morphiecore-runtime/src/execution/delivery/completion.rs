@@ -426,6 +426,7 @@ pub(super) fn complete(
     u.validate()
         .or_else(|e| if source.is_none() { Ok(()) } else { Err(e) })?;
     let messages = protocol == ClientProtocol::Messages;
+    let interactions = protocol == ClientProtocol::Interactions;
     if u.input_relation == InputTokenRelation::Unreported {
         input_method = UsageMethod::InputRelation;
     }
@@ -491,30 +492,11 @@ pub(super) fn complete(
         }
         input = inclusive_input_from_total;
     }
-    let output = u
-        .output_tokens
-        .map(|n| {
-            if u.output_relation == OutputTokenRelation::ExcludesReasoning {
-                let method = if u.reasoning_tokens.is_some() {
-                    UsageMethod::ReasoningInclusive
-                } else {
-                    UsageMethod::ReasoningBytes
-                };
-                if method.estimated() || !output_method.estimated() {
-                    output_method = method;
-                }
-                add(n, u.reasoning_tokens.unwrap_or(reasoning_estimate))
-            } else {
-                Ok(n)
-            }
-        })
-        .transpose()?;
     if input.is_none() {
         input_method = UsageMethod::InputBytes;
     }
-    if output.is_none() {
-        output_method = UsageMethod::OutputBytes;
-    }
+    let reasoning_before = u.reasoning_tokens;
+    let output_before = u.output_tokens;
     let input = input.unwrap_or_else(|| {
         let floor = if messages && u.input_relation == InputTokenRelation::IncludesCache {
             input_floor.saturating_sub(
@@ -531,48 +513,112 @@ pub(super) fn complete(
         };
         input_estimate.max(floor)
     });
-    let output = match output {
-        Some(output) => output,
-        None => output_estimate
-            .max(output_floor)
-            .max(u.reasoning_tokens.unwrap_or(0))
-            .max(add(
-                u.accepted_prediction_tokens.unwrap_or(0),
-                u.rejected_prediction_tokens.unwrap_or(0),
-            )?),
-    };
     u.input_tokens = Some(input);
-    u.output_tokens = Some(output);
     u.input_relation = if messages {
         InputTokenRelation::ExcludesCacheReadAndWrite
     } else {
         InputTokenRelation::IncludesCache
     };
-    u.output_relation = OutputTokenRelation::IncludesReasoning;
-    u.total_tokens = if messages {
-        None
+    if interactions {
+        let visible_output = match output_before {
+            Some(n) => match u.output_relation {
+                OutputTokenRelation::ExcludesReasoning | OutputTokenRelation::Unreported => n,
+                OutputTokenRelation::IncludesReasoning => match u.reasoning_tokens {
+                    Some(r) => n
+                        .checked_sub(r)
+                        .ok_or(CodecError::Invalid(ShapeReason::Usage))?,
+                    None if reasoning_estimate > 0 => {
+                        let r = reasoning_estimate.min(n);
+                        u.reasoning_tokens = Some(r);
+                        reasoning_method = UsageMethod::ReasoningBytes;
+                        output_method = UsageMethod::ReasoningBytes;
+                        n - r
+                    }
+                    None => n,
+                },
+            },
+            None => {
+                output_method = UsageMethod::OutputBytes;
+                let r = u.reasoning_tokens.unwrap_or(0);
+                let min_visible = output_floor.saturating_sub(r);
+                let visible_estimate = output_estimate.saturating_sub(reasoning_estimate);
+                visible_estimate.max(min_visible).max(add(
+                    u.accepted_prediction_tokens.unwrap_or(0),
+                    u.rejected_prediction_tokens.unwrap_or(0),
+                )?)
+            }
+        };
+        u.output_tokens = Some(visible_output);
+        u.output_relation = OutputTokenRelation::ExcludesReasoning;
+        let min_total = add(input, add(visible_output, u.reasoning_tokens.unwrap_or(0))?)?;
+        let source_excludes_reasoning = response.usage_reports().operation().map_or_else(
+            || source.is_some_and(|s| s.output_relation == OutputTokenRelation::ExcludesReasoning),
+            |r| r.counts.output_relation == OutputTokenRelation::ExcludesReasoning,
+        );
+        let keep_attested =
+            source_excludes_reasoning && u.total_tokens.is_some_and(|t| t >= min_total);
+        if !keep_attested {
+            u.total_tokens = Some(min_total);
+        }
+        u.total_relation = TotalTokenRelation::Unreported;
     } else {
-        Some(add(input, output)?)
-    };
-    u.total_relation = if messages {
-        TotalTokenRelation::Unreported
-    } else {
-        TotalTokenRelation::InputAndOutput
-    };
-    if protocol == ClientProtocol::Responses {
-        if u.cached_input_tokens.is_none() {
-            cache_read_method = UsageMethod::ZeroCache;
+        let output = output_before
+            .map(|n| {
+                if u.output_relation == OutputTokenRelation::ExcludesReasoning {
+                    let method = if u.reasoning_tokens.is_some() {
+                        UsageMethod::ReasoningInclusive
+                    } else {
+                        UsageMethod::ReasoningBytes
+                    };
+                    if method.estimated() || !output_method.estimated() {
+                        output_method = method;
+                    }
+                    add(n, u.reasoning_tokens.unwrap_or(reasoning_estimate))
+                } else {
+                    Ok(n)
+                }
+            })
+            .transpose()?;
+        if output.is_none() {
+            output_method = UsageMethod::OutputBytes;
         }
-        if u.input_cache_write_tokens.is_none() {
-            cache_write_method = UsageMethod::ZeroCache;
+        let output = match output {
+            Some(output) => output,
+            None => output_estimate
+                .max(output_floor)
+                .max(reasoning_before.unwrap_or(0))
+                .max(add(
+                    u.accepted_prediction_tokens.unwrap_or(0),
+                    u.rejected_prediction_tokens.unwrap_or(0),
+                )?),
+        };
+        u.output_tokens = Some(output);
+        u.output_relation = OutputTokenRelation::IncludesReasoning;
+        u.total_tokens = if messages {
+            None
+        } else {
+            Some(add(input, output)?)
+        };
+        u.total_relation = if messages {
+            TotalTokenRelation::Unreported
+        } else {
+            TotalTokenRelation::InputAndOutput
+        };
+        if protocol == ClientProtocol::Responses {
+            if u.cached_input_tokens.is_none() {
+                cache_read_method = UsageMethod::ZeroCache;
+            }
+            if u.input_cache_write_tokens.is_none() {
+                cache_write_method = UsageMethod::ZeroCache;
+            }
+            if u.reasoning_tokens.is_none() {
+                reasoning_method = UsageMethod::ReasoningBytes;
+            }
+            u.cached_input_tokens.get_or_insert(0);
+            u.input_cache_write_tokens.get_or_insert(0);
+            u.reasoning_tokens
+                .get_or_insert(reasoning_estimate.min(output));
         }
-        if u.reasoning_tokens.is_none() {
-            reasoning_method = UsageMethod::ReasoningBytes;
-        }
-        u.cached_input_tokens.get_or_insert(0);
-        u.input_cache_write_tokens.get_or_insert(0);
-        u.reasoning_tokens
-            .get_or_insert(reasoning_estimate.min(output));
     }
     // Optional source-specific modality details are not scalar fallback authority.
     // Keep them only when their parent count has the same interpretation.
@@ -1078,5 +1124,62 @@ mod provenance_tests {
                 |e| e.semantic_field() == Field::OutputTokens && e.change() == Change::Estimate
             )
         );
+    }
+
+    #[test]
+    fn interactions_completion_preserves_excludes_reasoning_across_upstream_conventions() {
+        let empty = GenerationResponse::new(vec![], Outcome::Completed).unwrap();
+
+        // Native Google (ExcludesReasoning + tool input tokens) preserves total & visible output.
+        let mut google_usage = Usage::operation(10, 4, 21);
+        google_usage.output_relation = OutputTokenRelation::ExcludesReasoning;
+        google_usage.reasoning_tokens = Some(5);
+        google_usage.total_relation = TotalTokenRelation::Unreported;
+        let mut google_report = UsageReport::operation(google_usage);
+        google_report.accounting = UsageAccounting::SplitGeneration {
+            tool_input_tokens: Some(2),
+            tool_input_relation: ToolInputRelation::Unreported,
+            total_relation: SplitTotalRelation::Unreported,
+        };
+        let mut reports = UsageReports::default();
+        reports.replace(google_report).unwrap();
+        let source = empty.clone().with_usage_reports(reports).unwrap();
+        let mut delivery = GenerationDelivery::default();
+        complete(&mut delivery, &source, ClientProtocol::Interactions, 1).unwrap();
+        let u = delivery.usage.unwrap();
+        assert_eq!(u.input_tokens, Some(10));
+        assert_eq!(u.output_tokens, Some(4));
+        assert_eq!(u.reasoning_tokens, Some(5));
+        assert_eq!(u.total_tokens, Some(21));
+        assert_eq!(u.output_relation, OutputTokenRelation::ExcludesReasoning);
+
+        // OpenAI (IncludesReasoning) subtracts reasoning_tokens cleanly without double counting.
+        let mut openai_usage = Usage::operation(12, 9, 21);
+        openai_usage.reasoning_tokens = Some(6);
+        let source = empty.clone().with_usage(Some(openai_usage)).unwrap();
+        let mut delivery = GenerationDelivery::default();
+        complete(&mut delivery, &source, ClientProtocol::Interactions, 1).unwrap();
+        let u = delivery.usage.unwrap();
+        assert_eq!(u.input_tokens, Some(12));
+        assert_eq!(u.output_tokens, Some(3));
+        assert_eq!(u.reasoning_tokens, Some(6));
+        assert_eq!(u.total_tokens, Some(21));
+
+        // Anthropic (ExcludesCacheReadAndWrite + IncludesReasoning) adds cache to input.
+        let mut anthropic_usage = Usage::operation(5, 7, 0);
+        anthropic_usage.input_relation = InputTokenRelation::ExcludesCacheReadAndWrite;
+        anthropic_usage.cached_input_tokens = Some(3);
+        anthropic_usage.input_cache_write_tokens = Some(2);
+        anthropic_usage.reasoning_tokens = Some(4);
+        anthropic_usage.total_tokens = None;
+        anthropic_usage.total_relation = TotalTokenRelation::Unreported;
+        let source = empty.with_usage(Some(anthropic_usage)).unwrap();
+        let mut delivery = GenerationDelivery::default();
+        complete(&mut delivery, &source, ClientProtocol::Interactions, 1).unwrap();
+        let u = delivery.usage.unwrap();
+        assert_eq!(u.input_tokens, Some(10));
+        assert_eq!(u.output_tokens, Some(3));
+        assert_eq!(u.reasoning_tokens, Some(4));
+        assert_eq!(u.total_tokens, Some(17));
     }
 }

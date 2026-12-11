@@ -107,6 +107,7 @@ fn client(protocol: ClientProtocol) -> ClientAdapter {
             TargetContract::full(),
         ),
         ClientProtocol::Messages => ClientAdapter::Messages,
+        ClientProtocol::Interactions => ClientAdapter::Interactions,
     };
     client.bind_replay_origin(&CLIENT_ORIGIN);
     client

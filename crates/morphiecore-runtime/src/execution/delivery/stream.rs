@@ -205,6 +205,10 @@ impl ResponseDelivery {
                 crate::protocol::anthropic::messages::client::validate_tool_calls(
                     attempt.response()?,
                 )?;
+            } else if self.is_interactions() {
+                crate::protocol::google::interactions::client::validate_tool_calls(
+                    attempt.response()?,
+                )?;
             }
             if attempt
                 .response()?
@@ -349,8 +353,10 @@ impl ResponseDelivery {
             .expect("projection")
             .update_fidelity(&context.fidelity)?;
         let events = &projected;
-        if self.client.protocol() != ClientProtocol::Messages
-            && (self.client.protocol() == ClientProtocol::Responses || attempt.is_native())
+        if !matches!(
+            self.client.protocol(),
+            ClientProtocol::Messages | ClientProtocol::Interactions
+        ) && (self.client.protocol() == ClientProtocol::Responses || attempt.is_native())
         {
             for event in events {
                 if let StreamEvent::ItemStarted { item, kind, .. } = event

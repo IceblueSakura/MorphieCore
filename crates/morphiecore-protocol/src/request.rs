@@ -223,10 +223,16 @@ pub enum ClientProtocol {
     Chat,
     Responses,
     Messages,
+    Interactions,
 }
 impl ClientProtocol {
     /// Every public Generation client protocol.
-    pub const ALL: [Self; 3] = [Self::Chat, Self::Responses, Self::Messages];
+    pub const ALL: [Self; 4] = [
+        Self::Chat,
+        Self::Responses,
+        Self::Messages,
+        Self::Interactions,
+    ];
 }
 impl From<crate::openai::GenerationApi> for ClientProtocol {
     fn from(profile: crate::openai::GenerationApi) -> Self {

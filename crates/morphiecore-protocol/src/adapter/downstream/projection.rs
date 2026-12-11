@@ -24,10 +24,13 @@ impl ClientAdapter {
             (ClientProtocol::Chat, Reasoning) if self.omits_readable_reasoning() => {
                 Omit(Rule::OMIT_CHAT_READABLE_REASONING)
             }
-            (ClientProtocol::Chat | ClientProtocol::Messages, Phase) => {
+            (ClientProtocol::Chat | ClientProtocol::Messages | ClientProtocol::Interactions, Phase) => {
                 Omit(Rule::OMIT_DELIVERY_MESSAGE_PHASE)
             }
             (ClientProtocol::Messages, ExecutionHints) => Omit(Rule::OMIT_MESSAGES_EXECUTION_HINTS),
+            (ClientProtocol::Interactions, ExecutionHints) => {
+                Omit(Rule::OMIT_INTERACTIONS_EXECUTION_HINTS)
+            }
             (ClientProtocol::Chat, ExecutionHints) if streaming => {
                 Omit(Rule::OMIT_CHAT_STREAM_EXECUTION_HINTS)
             }
@@ -35,8 +38,14 @@ impl ClientAdapter {
                 Omit(Rule::OMIT_CHAT_UNSUPPORTED_EXECUTION_HINTS)
             }
             (ClientProtocol::Messages, Settings) => Omit(Rule::OMIT_MESSAGES_INCIDENTAL_SETTINGS),
+            (ClientProtocol::Interactions, Settings) => {
+                Omit(Rule::OMIT_INTERACTIONS_INCIDENTAL_SETTINGS)
+            }
             (ClientProtocol::Chat, Settings) => Omit(Rule::OMIT_CHAT_DELIVERED_SETTINGS),
             (ClientProtocol::Messages, Fingerprint) => Omit(Rule::OMIT_MESSAGES_SYSTEM_FINGERPRINT),
+            (ClientProtocol::Interactions, Fingerprint) => {
+                Omit(Rule::OMIT_INTERACTIONS_SYSTEM_FINGERPRINT)
+            }
             (ClientProtocol::Responses, Fingerprint) => {
                 Omit(Rule::OMIT_RESPONSES_SYSTEM_FINGERPRINT)
             }
@@ -44,9 +53,21 @@ impl ClientAdapter {
                 Omit(Rule::OMIT_CHAT_STREAM_ANNOTATIONS)
             }
             (ClientProtocol::Messages, Annotations) => Omit(Rule::OMIT_MESSAGES_ANNOTATIONS),
+            (ClientProtocol::Interactions, Annotations) => {
+                Omit(Rule::OMIT_INTERACTIONS_ANNOTATIONS)
+            }
             (ClientProtocol::Messages, Probabilities) => Omit(Rule::OMIT_MESSAGES_PROBABILITIES),
+            (ClientProtocol::Interactions, Probabilities) => {
+                Omit(Rule::OMIT_INTERACTIONS_PROBABILITIES)
+            }
             (ClientProtocol::Messages, TerminalExplanation) => {
                 Omit(Rule::OMIT_MESSAGES_TERMINAL_EXPLANATION)
+            }
+            (ClientProtocol::Interactions, TerminalExplanation) => {
+                Omit(Rule::OMIT_INTERACTIONS_TERMINAL_EXPLANATION)
+            }
+            (ClientProtocol::Interactions, Refusal) => {
+                Approximate(Rule::INTERACTIONS_REFUSAL_AS_TEXT)
             }
             _ => Native,
         })
@@ -93,6 +114,7 @@ pub struct ClientProjection {
     calls: BTreeMap<ItemId, bool>,
     losses: Vec<Effect>,
     messages: Option<crate::anthropic::messages::client::Schedule>,
+    interactions: Option<crate::google::interactions::client::Schedule>,
     progress: Option<InteractionProgress>,
     limits: crate::stream::SseLimits,
     without_stops: bool,
@@ -121,6 +143,8 @@ impl ClientProjection {
             _ => None,
         };
         let messages = (client.protocol() == ClientProtocol::Messages).then(Default::default);
+        let interactions =
+            (client.protocol() == ClientProtocol::Interactions).then(Default::default);
         Self {
             dispositions: client.delivery_dispositions(streaming),
             client,
@@ -129,6 +153,7 @@ impl ClientProjection {
             state: Some(StreamState::new()),
             grouping,
             messages,
+            interactions,
             progress: None,
             limits: Default::default(),
             without_stops: false,
@@ -289,6 +314,14 @@ impl ClientProjection {
                 }
                 crate::anthropic::messages::client::project_metadata(&mut metadata)?;
             }
+            ClientAdapter::Interactions => {
+                for loss in crate::google::interactions::client::metadata_losses(&metadata) {
+                    if !self.losses.contains(&loss) {
+                        self.losses.push(loss);
+                    }
+                }
+                crate::google::interactions::client::project_metadata(&mut metadata)?;
+            }
             ClientAdapter::OpenAi { adapter, .. } => {
                 let profile = adapter.protocol;
                 if profile == GenerationApi::Responses
@@ -401,7 +434,10 @@ impl ClientProjection {
                     && orig.wrapped_custom
                 {
                     if (self.client.protocol() == ClientProtocol::Chat && self.streaming)
-                        || self.client.protocol() == ClientProtocol::Messages
+                        || matches!(
+                            self.client.protocol(),
+                            ClientProtocol::Messages | ClientProtocol::Interactions
+                        )
                     {
                         return Err(CodecError::Unsupported(CarrierReason::Tools));
                     }
@@ -588,7 +624,10 @@ impl ClientProjection {
                         ..
                     } => {
                         self.calls.insert(*item, false);
-                        if self.client.protocol() == ClientProtocol::Messages {
+                        if matches!(
+                            self.client.protocol(),
+                            ClientProtocol::Messages | ClientProtocol::Interactions
+                        ) {
                             *format = ArgumentFormat::Json;
                         }
                         // Upstream call IDs outside the client's grammar reach
@@ -607,15 +646,29 @@ impl ClientProjection {
                             self.loss(rule, Owner::item(*item));
                         }
                     }
+                    StreamEvent::PartStarted { item, kind, .. }
+                        if self.client.protocol() == ClientProtocol::Interactions
+                            && *kind == PartKind::ReasoningText =>
+                    {
+                        *kind = PartKind::Summary;
+                        self.loss(
+                            Rule::INTERACTIONS_REASONING_TEXT_AS_SUMMARY,
+                            Owner::item(*item),
+                        );
+                    }
                     StreamEvent::PartStarted { kind, .. }
-                        if self.client.protocol() == ClientProtocol::Messages
-                            && *kind == PartKind::Arguments =>
+                        if matches!(
+                            self.client.protocol(),
+                            ClientProtocol::Messages | ClientProtocol::Interactions
+                        ) && *kind == PartKind::Arguments =>
                     {
                         *kind = PartKind::StructuredArguments;
                     }
                     StreamEvent::ValueFinished { item, part }
-                        if self.client.protocol() == ClientProtocol::Messages
-                            && self.calls.get(item) == Some(&false) =>
+                        if matches!(
+                            self.client.protocol(),
+                            ClientProtocol::Messages | ClientProtocol::Interactions
+                        ) && self.calls.get(item) == Some(&false) =>
                     {
                         selected.push(StreamEvent::Delta {
                             item: *item,
@@ -678,7 +731,10 @@ impl ClientProjection {
                             }
                             *logprobs = None;
                         }
-                        if self.client.protocol() == ClientProtocol::Messages {
+                        if matches!(
+                            self.client.protocol(),
+                            ClientProtocol::Messages | ClientProtocol::Interactions
+                        ) {
                             continue;
                         }
                     }
@@ -700,7 +756,10 @@ impl ClientProjection {
                         return Err(CodecError::Unsupported(CarrierReason::Safety));
                     }
                     StreamEvent::MessageEnvelope(_)
-                        if self.client.protocol() == ClientProtocol::Messages =>
+                        if matches!(
+                            self.client.protocol(),
+                            ClientProtocol::Messages | ClientProtocol::Interactions
+                        ) =>
                     {
                         continue;
                     }
@@ -718,7 +777,19 @@ impl ClientProjection {
                         continue;
                     }
                     StreamEvent::UsageReport(report)
-                        if self.client.protocol() != ClientProtocol::Messages =>
+                        if self.client.protocol() == ClientProtocol::Interactions =>
+                    {
+                        report.validate()?;
+                        if !report.details.cache_writes.is_empty() {
+                            report.details.cache_writes.clear();
+                            self.loss(Rule::OMIT_INTERACTIONS_CACHE_WRITES, Owner::Root);
+                        }
+                    }
+                    StreamEvent::UsageReport(report)
+                        if !matches!(
+                            self.client.protocol(),
+                            ClientProtocol::Messages | ClientProtocol::Interactions
+                        ) =>
                     {
                         report.validate()?;
                         if report.has_unrepresented_details() {
@@ -929,6 +1000,15 @@ impl ClientProjection {
                 }
                 selected = ordered;
             }
+            if let Some(schedule) = &mut self.interactions {
+                let mut ordered = vec![];
+                for event in selected {
+                    for event in schedule.project(&event, self.limits)? {
+                        ordered.push(event);
+                    }
+                }
+                selected = ordered;
+            }
             let mut output = vec![];
             for mut event in selected {
                 if self.client.protocol() == ClientProtocol::Responses
@@ -949,6 +1029,33 @@ impl ClientProjection {
                             .effect(ConversionBoundary::EventProject),
                     );
                     continue;
+                }
+                if self.client.protocol() == ClientProtocol::Interactions
+                    && let StreamEvent::Terminal { details, .. } = &mut event
+                {
+                    for loss in crate::google::interactions::client::projection::terminal_losses(
+                        details,
+                        ConversionBoundary::EventProject,
+                    ) {
+                        self.reported_loss(loss);
+                    }
+                    details.completion = None;
+                    details.refusal = None;
+                    let state = self.state.as_ref().ok_or(CodecError::invalid())?;
+                    if state.usage_reports().operation().is_none()
+                        && let Some(usage) = self
+                            .metadata
+                            .as_ref()
+                            .and_then(|metadata| metadata.delivery.as_ref())
+                            .and_then(|delivery| delivery.usage)
+                    {
+                        let usage = StreamEvent::UsageReport(UsageReport::operation(usage));
+                        self.state = Some(reduce(
+                            self.state.take().ok_or(CodecError::invalid())?,
+                            usage.clone(),
+                        )?);
+                        output.push(usage);
+                    }
                 }
                 if self.client.protocol() == ClientProtocol::Messages
                     && let StreamEvent::Terminal { terminal, details } = &mut event

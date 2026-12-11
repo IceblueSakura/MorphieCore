@@ -142,4 +142,49 @@ impl Rule {
         Field::Incomplete,
         Change::Omit,
     );
+    pub const INTERACTIONS_REFUSAL_AS_TEXT: Self = Self::new(
+        "interactions.refusal-as-text.v1",
+        Field::ContentRefusal,
+        Change::Approximate,
+    );
+    pub const OMIT_INTERACTIONS_EXECUTION_HINTS: Self = Self::new(
+        "interactions.omit-reported-execution-hints.v1",
+        Field::Representation,
+        Change::Omit,
+    );
+    pub const OMIT_INTERACTIONS_INCIDENTAL_SETTINGS: Self = Self::new(
+        "interactions.omit-incidental-settings.v1",
+        Field::ReportedSettings,
+        Change::Omit,
+    );
+    pub const OMIT_INTERACTIONS_SYSTEM_FINGERPRINT: Self = Self::new(
+        "interactions.omit-system-fingerprint.v1",
+        Field::SystemFingerprint,
+        Change::Omit,
+    );
+    pub const OMIT_INTERACTIONS_ANNOTATIONS: Self = Self::new(
+        "interactions.omit-annotations.v1",
+        Field::Representation,
+        Change::Omit,
+    );
+    pub const OMIT_INTERACTIONS_PROBABILITIES: Self = Self::new(
+        "interactions.omit-probability-reports.v1",
+        Field::Representation,
+        Change::Omit,
+    );
+    pub const OMIT_INTERACTIONS_TERMINAL_EXPLANATION: Self = Self::new(
+        "interactions.omit-terminal-explanation.v1",
+        Field::Representation,
+        Change::Omit,
+    );
+    pub const INTERACTIONS_REASONING_TEXT_AS_SUMMARY: Self = Self::new(
+        "interactions.reasoning-text-as-summary.v1",
+        Field::ReasoningContent,
+        Change::Approximate,
+    );
+    pub const OMIT_INTERACTIONS_CACHE_WRITES: Self = Self::new(
+        "interactions.omit-cache-write-breakdown.v1",
+        Field::CacheWriteTokens,
+        Change::Omit,
+    );
 }

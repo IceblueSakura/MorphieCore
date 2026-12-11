@@ -45,12 +45,12 @@ fn item_namespace(model: &str, response: &str) -> String {
     digest
 }
 
-fn response_id() -> Result<String, AttemptError> {
+fn response_id(prefix: &str) -> Result<String, AttemptError> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes)
         .map_err(|_| AttemptError::Protocol(crate::execution::attempt::ProtocolReason::Entropy))?;
     Ok(format!(
-        "resp_{}",
+        "{prefix}{}",
         bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
     ))
 }
@@ -225,6 +225,9 @@ impl ResponseDelivery {
     pub fn is_messages(&self) -> bool {
         self.client.protocol() == ClientProtocol::Messages
     }
+    pub fn is_interactions(&self) -> bool {
+        self.client.protocol() == ClientProtocol::Interactions
+    }
     pub fn is_streaming(&self) -> bool {
         matches!(self.output, OutputMode::Sse(_))
     }
@@ -319,7 +322,12 @@ impl ResponseDelivery {
                 .metadata()
                 .is_some_and(|metadata| metadata.id.is_none())
         {
-            self.envelope.generated_id = Some(response_id()?);
+            let prefix = if self.is_interactions() {
+                "int_"
+            } else {
+                "resp_"
+            };
+            self.envelope.generated_id = Some(response_id(prefix)?);
         }
         Ok(())
     }
@@ -344,7 +352,7 @@ impl ResponseDelivery {
                 crate::execution::attempt::DeliveryReason::MissingDeliveryIdentity,
             ));
         }
-        if attempt.is_native() {
+        if attempt.is_native() || (self.is_interactions() && metadata.created.is_none()) {
             // This is the Gateway envelope's creation time, not an upstream report.
             metadata.created = Some(self.envelope.native_created.clone().ok_or(
                 AttemptError::Protocol(crate::execution::attempt::ProtocolReason::GatewayClock),
@@ -380,7 +388,9 @@ impl ResponseDelivery {
             &mut decoded,
             &crate::protocol::replay_envelope::CLIENT_ORIGIN,
         )?;
-        if self.client.protocol() == ClientProtocol::Responses || attempt.is_native() {
+        if self.client.protocol() == ClientProtocol::Responses
+            || (attempt.is_native() && !self.is_interactions())
+        {
             for (owner, item) in decoded.semantic.items() {
                 if decoded.fidelity.response_item_id(*owner).is_none() {
                     decoded.fidelity.record_response_item_id(
@@ -411,6 +421,7 @@ impl ResponseDelivery {
             ProjectionPhase::Rejected | ProjectionPhase::Closed
         )
             || self.is_messages()
+            || self.is_interactions()
             || self.lifecycle.state() != crate::execution::DeliveryState::Terminal
             || attempt.response().ok()?.semantic.outcome()
                 != crate::semantic::task::generation::Outcome::Completed

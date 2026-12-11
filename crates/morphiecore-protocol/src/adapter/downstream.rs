@@ -23,6 +23,7 @@ pub enum ClientAdapter {
         contract: Box<TargetContract>,
     },
     Messages,
+    Interactions,
 }
 impl ClientAdapter {
     pub fn openai(adapter: GenerationCodec, contract: TargetContract) -> Self {
@@ -35,12 +36,13 @@ impl ClientAdapter {
         match self {
             Self::OpenAi { adapter, .. } => adapter.protocol.into(),
             Self::Messages => ClientProtocol::Messages,
+            Self::Interactions => ClientProtocol::Interactions,
         }
     }
     pub fn as_openai(&self) -> Result<(&GenerationCodec, &TargetContract), CodecError> {
         match self {
             Self::OpenAi { adapter, contract } => Ok((adapter, contract)),
-            Self::Messages => Err(CodecError::ProfileMismatch),
+            Self::Messages | Self::Interactions => Err(CodecError::ProfileMismatch),
         }
     }
     fn omits_readable_reasoning(&self) -> bool {
@@ -58,6 +60,7 @@ impl ClientAdapter {
         match self {
             Self::OpenAi { adapter, .. } => adapter.decode_client_request(bytes),
             Self::Messages => crate::anthropic::messages::client::decode_client_request(bytes),
+            Self::Interactions => crate::google::interactions::client::decode_client_request(bytes),
         }
     }
     /// Return the encoded body and its represented history. Hidden continuation
@@ -175,6 +178,10 @@ impl ClientAdapter {
                 &decoded,
                 &decoded.metadata.model,
             )?,
+            Self::Interactions => crate::google::interactions::client::encode_client_response(
+                &decoded,
+                &decoded.metadata.model,
+            )?,
             Self::OpenAi { adapter, contract } => {
                 let target = crate::openai::ResponseRepresentation {
                     semantic: std::borrow::Cow::Borrowed(&decoded.semantic),
@@ -245,6 +252,24 @@ impl ClientAdapter {
                 client.update_metadata(metadata)?;
                 return Ok(client);
             }
+            Self::Interactions => {
+                let secs = metadata
+                    .created
+                    .as_ref()
+                    .and_then(|n| n.as_u64())
+                    .ok_or(SseError::from(CodecError::Invalid(
+                        crate::failure::ShapeReason::Metadata,
+                    )))?;
+                let encoder = crate::google::interactions::client::ClientEventEncoder::new(
+                    metadata.required_id()?,
+                    &metadata.model,
+                    secs,
+                )
+                .with_limits(limits)?;
+                let mut client = ClientEncoder::Interactions(encoder);
+                client.update_metadata(metadata)?;
+                return Ok(client);
+            }
             Self::OpenAi { adapter, contract } => match adapter.protocol {
                 GenerationApi::Chat => ClientEncoder::Chat(ChatSseEncoder::new(
                     metadata,
@@ -288,13 +313,23 @@ impl ClientAdapter {
             );
         }
         let mut value = error.clone();
-        let prefix = if self.protocol() == ClientProtocol::Messages {
-            if value.get("type").and_then(Value::as_str) != Some("error") {
-                return Err(CodecError::invalid().into());
+        let prefix = match self.protocol() {
+            ClientProtocol::Messages => {
+                if value.get("type").and_then(Value::as_str) != Some("error") {
+                    return Err(CodecError::invalid().into());
+                }
+                "event: error\ndata: "
             }
-            "event: error\ndata: "
-        } else {
-            "data: "
+            ClientProtocol::Interactions => {
+                let inner = value
+                    .get("error")
+                    .filter(|v| v.is_object())
+                    .cloned()
+                    .ok_or(SseError::from(CodecError::invalid()))?;
+                value = serde_json::json!({"event_type":"error","error":inner});
+                "event: error\ndata: "
+            }
+            _ => "data: ",
         };
         if let Some(notice) = notice {
             notice.attach(&mut value, max.saturating_sub(prefix.len() + 2), false);
@@ -322,6 +357,7 @@ pub enum ClientEncoder {
     Responses(ResponsesSseEncoder),
     Chat(ChatSseEncoder),
     Messages(crate::anthropic::messages::client::sse::ClientEventEncoder),
+    Interactions(crate::google::interactions::client::ClientEventEncoder),
 }
 impl ClientEncoder {
     pub fn set_notice(&mut self, notice: crate::diagnostics::AdaptationNotice) {
@@ -329,6 +365,7 @@ impl ClientEncoder {
             Self::Chat(e) => e.set_notice(notice),
             Self::Responses(e) => e.set_notice(notice),
             Self::Messages(e) => e.set_notice(notice),
+            Self::Interactions(e) => e.set_notice(notice),
         }
     }
 
@@ -338,6 +375,17 @@ impl ClientEncoder {
             Self::Responses(e) => e.update_metadata(metadata),
             Self::Messages(e) => {
                 if let Err(error) = crate::anthropic::messages::client::validate_metadata(&metadata)
+                {
+                    e.reject();
+                    return Err(error.into());
+                }
+                e.update_service_class(*metadata.context.service_class())?;
+                e.update_delivery(metadata.delivery.as_deref());
+                Ok(())
+            }
+            Self::Interactions(e) => {
+                if let Err(error) =
+                    crate::google::interactions::client::validate_metadata(&metadata)
                 {
                     e.reject();
                     return Err(error.into());
@@ -357,6 +405,7 @@ impl ClientEncoder {
             Self::Chat(e) => e.encode(event, fidelity),
             Self::Responses(e) => e.encode(event, fidelity),
             Self::Messages(e) => Ok(e.encode(event)?),
+            Self::Interactions(e) => e.encode(event),
         }
     }
     pub fn finish(&self) -> Result<(), SseError> {
@@ -364,6 +413,7 @@ impl ClientEncoder {
             Self::Chat(e) => e.finish(),
             Self::Responses(e) => e.finish(),
             Self::Messages(e) => Ok(e.finish()?),
+            Self::Interactions(e) => e.finish(),
         }
     }
     #[cfg(any(test, feature = "test-hooks"))]
@@ -373,6 +423,7 @@ impl ClientEncoder {
             Self::Chat(e) => e.projection().to_vec(),
             Self::Responses(e) => e.projection().to_vec(),
             Self::Messages(e) => e.losses().to_vec(),
+            Self::Interactions(e) => e.losses().to_vec(),
         }
     }
     pub fn take_evidence(&mut self) -> crate::conversion::generation::EvidenceDelta {
@@ -380,6 +431,7 @@ impl ClientEncoder {
             Self::Chat(e) => e.take_evidence(),
             Self::Responses(e) => e.take_evidence(),
             Self::Messages(e) => e.take_evidence(),
+            Self::Interactions(e) => e.take_evidence(),
         }
     }
 }
