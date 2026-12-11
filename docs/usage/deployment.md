@@ -132,7 +132,7 @@ For an upstream authentication failure followed by `503` responses, look for `ga
 tail -n 100 events.jsonl | jq -c '{time_us, name, level, request_id: .attributes.request_id, error: .attributes["error.type"]}'
 ```
 
-### Recent Generation cache usage
+### Recent Generation token usage
 
 Set `diagnostics.generation_usage: true` at `info` or `debug`. New `gateway.operation.finished` rows for Chat, Responses, and Messages include these fields after the gateway accepts the conversation context:
 
@@ -142,31 +142,15 @@ Set `diagnostics.generation_usage: true` at `info` or `debug`. New `gateway.oper
 | `session_tag` | Opaque, Agent-scoped tag for a declared session. Restarts break tag continuity. Requests with no declared session have no tag; neither inferred cache affinity nor a cache key is a session identifier. |
 | `provider`, `account`, `upstream_model` | Known target metadata from the last attempt. The public model remains `morphiecore.model`. |
 | `usage.observed` | Whether the last attempt yielded operation-level token counts after upstream EOF and decoder validation. This is independent of successful client handoff and never sums retry attempts. |
-| `usage.input_tokens`, `usage.input_relation`, `usage.input_total_tokens` | Input as represented by the usage report, its cache-accounting basis, and the comparable total including cached input where known. A disjoint report needs all three counts: uncached input, cache reads and cache writes. |
+| `usage.input_tokens`, `usage.input_relation` | Input as represented by the usage report and whether it includes cache reads and writes. |
 | `usage.cached_input_tokens`, `usage.cache_write_input_tokens`, `usage.output_tokens`, `usage.reasoning_tokens`, `usage.total_tokens` | Available operation-level counts from source usage; a missing field is unknown, not zero. Totals and reasoning may overlap other counts. |
 
-The rows are best-effort, not retroactive or a billing ledger. The query below shows the 20 most recently active declared sessions in the last 24 hours **within the last 50,000 log lines**. `cache_hit_pct` is the sum of cache-read tokens divided by the sum of comparable input tokens, over only the requests with both counts and positive input. `cache_samples` reports that coverage; no samples yields `null`.
+The rows are best-effort, not retroactive or a billing ledger. To see requests with usage in a recent portion of the file:
 
 ```sh
-tail -n 50000 events.jsonl | jq -Rn '
-  (now - 86400) as $cutoff
-  | [inputs | fromjson?
-     | select(.time_us >= ($cutoff * 1000000) and .name == "gateway.operation.finished"
-              and .attributes.session_tag != null)
-     | {time_us, a: .attributes}]
-  | group_by([.a.agent_id, .a.session_tag])
-  | map(
-      (map(.a | select(."usage.cached_input_tokens" != null
-                       and ."usage.input_total_tokens" > 0))) as $samples
-      | {agent_id: first.a.agent_id, session_tag: first.a.session_tag,
-         last_seen_us: (map(.time_us) | max),
-         requests: length, cache_samples: ($samples | length),
-         input_tokens: ($samples | map(."usage.input_total_tokens") | add // 0),
-         cached_tokens: ($samples | map(."usage.cached_input_tokens") | add // 0),
-         output_tokens_observed: (map(.a."usage.output_tokens") | add)}
-      | .cache_hit_pct = (if .input_tokens > 0 then 100 * .cached_tokens / .input_tokens else null end)
-    )
-  | sort_by(-.last_seen_us)[:20]'
+tail -n 5000 events.jsonl | jq -Rc '
+  fromjson? | select(.name == "gateway.operation.finished" and .attributes["usage.observed"])
+  | {time_us, attributes}'
 ```
 
 ### Inspect a request timeline

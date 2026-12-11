@@ -36,23 +36,15 @@ impl Generation {
         let Some(usage) = self.counts else {
             return;
         };
-        let (relation, input_total) = match usage.input_relation {
-            InputTokenRelation::IncludesCache => ("includes_cache", usage.input_tokens),
-            InputTokenRelation::ExcludesCacheReadAndWrite => (
-                "excludes_cache_read_and_write",
-                usage
-                    .input_tokens
-                    .zip(usage.cached_input_tokens)
-                    .zip(usage.input_cache_write_tokens)
-                    .and_then(|((input, read), write)| input.checked_add(read)?.checked_add(write)),
-            ),
-            InputTokenRelation::Unreported => ("unreported", None),
+        let relation = match usage.input_relation {
+            InputTokenRelation::IncludesCache => "includes_cache",
+            InputTokenRelation::ExcludesCacheReadAndWrite => "excludes_cache_read_and_write",
+            InputTokenRelation::Unreported => "unreported",
         };
         fields.push(("usage.input_relation", Value::from(relation)));
         fields.extend(
             [
                 ("usage.input_tokens", usage.input_tokens),
-                ("usage.input_total_tokens", input_total),
                 ("usage.cached_input_tokens", usage.cached_input_tokens),
                 (
                     "usage.cache_write_input_tokens",
@@ -65,32 +57,5 @@ impl Generation {
             .into_iter()
             .filter_map(|(key, value)| Some((key, Value::from(value?)))),
         );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn disjoint_input_totals_require_all_reported_counts() {
-        let conversation = ConversationContext::conversation("example").unwrap();
-        let mut log = Generation::new(&[0; 32], "agent", &conversation);
-        let mut counts = Usage::operation(12, 4, 46);
-        counts.input_relation = InputTokenRelation::ExcludesCacheReadAndWrite;
-        counts.total_relation =
-            crate::semantic::task::generation::TotalTokenRelation::InputCacheAndOutput;
-        counts.cached_input_tokens = Some(30);
-        for (write, total) in [(Some(0), Some(42)), (None, None)] {
-            counts.input_cache_write_tokens = write;
-            log.counts = Some(counts);
-            let mut fields = Vec::new();
-            log.append(&mut fields);
-            let actual = fields
-                .iter()
-                .find(|(key, _)| *key == "usage.input_total_tokens")
-                .and_then(|(_, value)| value.as_u64());
-            assert_eq!(actual, total);
-        }
     }
 }

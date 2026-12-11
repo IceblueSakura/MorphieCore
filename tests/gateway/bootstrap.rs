@@ -755,12 +755,13 @@ async fn generation_usage_joins_json_and_streaming_requests_without_logging_secr
             assert_eq!(json["agent_id"], "fixture-agent");
             assert_eq!(json["session_tag"].as_str().unwrap().len(), 32);
             assert_eq!(json["session_tag"], stream["session_tag"]);
-            assert_eq!(json["usage.input_total_tokens"], 10);
+            assert_eq!(json["usage.input_tokens"], 10);
+            assert_eq!(json["usage.input_relation"], "includes_cache");
             assert_eq!(json["usage.cached_input_tokens"], 8);
             assert_eq!(json["usage.output_tokens"], 2);
             assert_eq!(json["usage.total_tokens"], 12);
             assert_eq!(stream["usage.observed"], true);
-            assert_eq!(stream["usage.input_total_tokens"], 20);
+            assert_eq!(stream["usage.input_tokens"], 20);
             assert_eq!(stream["usage.cached_input_tokens"], 0);
             assert_eq!(no_usage["usage.observed"], false);
             assert!(no_usage.get("usage.cached_input_tokens").is_none());
