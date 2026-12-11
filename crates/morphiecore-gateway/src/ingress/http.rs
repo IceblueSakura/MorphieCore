@@ -31,9 +31,9 @@ macro_rules! public_routes {
             "/v1/responses/{response_id}" => get(reject_stateful), delete(reject_stateful);
             "/v1/responses/{response_id}/input_items" => get(reject_stateful);
             "/v1/messages" => post(messages);
-            "/v1beta/interactions" => post(interactions);
-            "/v1beta/interactions/{id}" => get(reject_interactions_stateful), delete(reject_interactions_stateful);
-            "/v1beta/interactions/{id}/cancel" => post(reject_interactions_stateful);
+            "/v1/interactions" => post(interactions);
+            "/v1/interactions/{id}" => get(reject_interactions_stateful), delete(reject_interactions_stateful);
+            "/v1/interactions/{id}/cancel" => post(reject_interactions_stateful);
             "/v1/decisions" => post(crate::tasks::decisions::openai);
             "/typesafe/v1/systemone" => post(crate::tasks::decisions::system_one);
             "/v1/embeddings" => post(crate::tasks::embeddings::handle);
@@ -241,7 +241,7 @@ pub(crate) async fn serve_connections(
 fn ingress_error(path: &str, error: ApiError) -> Response {
     if path == "/v1/messages" || path.starts_with("/v1/messages/") {
         error.into_messages_response()
-    } else if path == "/v1beta/interactions" || path.starts_with("/v1beta/interactions/") {
+    } else if path == "/v1/interactions" || path.starts_with("/v1/interactions/") {
         error.into_interactions_response()
     } else if path.starts_with("/typesafe/v1/") {
         error.into_system_one_response()

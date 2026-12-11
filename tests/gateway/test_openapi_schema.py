@@ -211,7 +211,7 @@ class OpenApiSchemaTests(unittest.TestCase):
                 "model": "synthetic", "max_tokens": 64,
                 "messages": [{"role": "user", "content": "hello"}],
             }),
-            ("/v1beta/interactions", "InteractionsRequest", {
+            ("/v1/interactions", "InteractionsRequest", {
                 "model": "synthetic", "input": "hello",
             }),
         ):

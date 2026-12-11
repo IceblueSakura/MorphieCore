@@ -668,7 +668,7 @@
         }
       }
     },
-    "/v1beta/interactions": {
+    "/v1/interactions": {
       "post": {
         "operationId": "createInteraction",
         "parameters": [
@@ -698,7 +698,7 @@
         }
       }
     },
-    "/v1beta/interactions/{id}": {
+    "/v1/interactions/{id}": {
       "parameters": [{"$ref": "#/components/parameters/InteractionId"}],
       "get": {
         "operationId": "getInteraction",
@@ -721,7 +721,7 @@
         }
       }
     },
-    "/v1beta/interactions/{id}/cancel": {
+    "/v1/interactions/{id}/cancel": {
       "parameters": [{"$ref": "#/components/parameters/InteractionId"}],
       "post": {
         "operationId": "cancelInteraction",
@@ -2537,7 +2537,7 @@
         "content": {"application/json": {"schema": {"type": "object"}}, "text/event-stream": {"schema": {"type": "string"}}}
       },
       "InteractionsError": {
-        "description": "Sanitized Google Interactions error, including /v1beta/interactions authentication, stateful_api_disabled, and router errors (401 includes WWW-Authenticate: Bearer).",
+        "description": "Sanitized Google Interactions error, including /v1/interactions authentication, stateful_api_disabled, and router errors (401 includes WWW-Authenticate: Bearer).",
         "headers": {"Retry-After": {"description": "Optional bounded upstream or local recovery delay in seconds; not a guarantee of recovery.", "schema": {"type": "integer", "minimum": 0, "maximum": 86400}}},
         "content": {"application/json": {"schema": {"$ref": "#/components/schemas/InteractionsError"}}}
       },

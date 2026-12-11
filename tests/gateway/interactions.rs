@@ -576,9 +576,9 @@ async fn downstream_interactions_stateless_auth_tools_cross_bridge_and_discovery
 
     // 1. Auth & 401-before-400 ordering + Interactions error envelope.
     for (method, path) in [
-        ("GET", "/v1beta/interactions/int_1"),
-        ("DELETE", "/v1beta/interactions/int_1"),
-        ("POST", "/v1beta/interactions/int_1/cancel"),
+        ("GET", "/v1/interactions/int_1"),
+        ("DELETE", "/v1/interactions/int_1"),
+        ("POST", "/v1/interactions/int_1/cancel"),
     ] {
         let req = match method {
             "GET" => client.get(format!("{base}{path}")),
@@ -593,7 +593,7 @@ async fn downstream_interactions_stateless_auth_tools_cross_bridge_and_discovery
 
     // Duplicate x-goog-api-key and conflicting credentials reject with 401 Interactions envelope.
     let dup = client
-        .post(format!("{base}/v1beta/interactions"))
+        .post(format!("{base}/v1/interactions"))
         .header("x-goog-api-key", super::support::CLIENT_KEY)
         .header("x-goog-api-key", super::support::CLIENT_KEY)
         .json(&json!({"model": binding.model, "input": "plain"}))
@@ -602,7 +602,7 @@ async fn downstream_interactions_stateless_auth_tools_cross_bridge_and_discovery
         .unwrap();
     assert_eq!(dup.status(), 401);
     let conflict = client
-        .post(format!("{base}/v1beta/interactions"))
+        .post(format!("{base}/v1/interactions"))
         .header("x-goog-api-key", super::support::CLIENT_KEY)
         .bearer_auth(super::support::CLIENT_KEY)
         .json(&json!({"model": binding.model, "input": "plain"}))
@@ -619,7 +619,7 @@ async fn downstream_interactions_stateless_auth_tools_cross_bridge_and_discovery
         json!({"model": binding.model, "input": "plain", "continuation_token": "tok_1"}),
     ] {
         let resp = client
-            .post(format!("{base}/v1beta/interactions"))
+            .post(format!("{base}/v1/interactions"))
             .header("x-goog-api-key", super::support::CLIENT_KEY)
             .json(&payload)
             .send()
@@ -630,9 +630,9 @@ async fn downstream_interactions_stateless_auth_tools_cross_bridge_and_discovery
         assert_eq!(err["error"]["code"], "stateful_api_disabled");
     }
     for (method, path) in [
-        ("GET", "/v1beta/interactions/int_1"),
-        ("DELETE", "/v1beta/interactions/int_1"),
-        ("POST", "/v1beta/interactions/int_1/cancel"),
+        ("GET", "/v1/interactions/int_1"),
+        ("DELETE", "/v1/interactions/int_1"),
+        ("POST", "/v1/interactions/int_1/cancel"),
     ] {
         let req = match method {
             "GET" => client.get(format!("{base}{path}")),
@@ -658,7 +658,7 @@ async fn downstream_interactions_stateless_auth_tools_cross_bridge_and_discovery
         r#"{"model":"gemini-4-carbon","model":"gemini-4-carbon","input":"plain"}"#,
     ] {
         let resp = client
-            .post(format!("{base}/v1beta/interactions"))
+            .post(format!("{base}/v1/interactions"))
             .header("x-goog-api-key", super::support::CLIENT_KEY)
             .header("content-type", "application/json")
             .body(bad)
@@ -679,7 +679,7 @@ async fn downstream_interactions_stateless_auth_tools_cross_bridge_and_discovery
         "tools": [{"type":"function","name":"read","parameters":{"type":"object","properties":{}}}]
     });
     let turn1 = client
-        .post(format!("{base}/v1beta/interactions"))
+        .post(format!("{base}/v1/interactions"))
         .header("x-goog-api-key", super::support::CLIENT_KEY)
         .json(&tool_req)
         .send()
@@ -718,7 +718,7 @@ async fn downstream_interactions_stateless_auth_tools_cross_bridge_and_discovery
         "input": turn2_input
     });
     let turn2 = client
-        .post(format!("{base}/v1beta/interactions"))
+        .post(format!("{base}/v1/interactions"))
         .bearer_auth(super::support::CLIENT_KEY)
         .json(&turn2_req)
         .send()
@@ -735,7 +735,7 @@ async fn downstream_interactions_stateless_auth_tools_cross_bridge_and_discovery
 
     // 5. Cross-protocol bridging (Chat JSON + structured JSON Schema, Chat SSE + midstream failure, Responses, Messages).
     let chat_json = client
-        .post(format!("{base}/v1beta/interactions"))
+        .post(format!("{base}/v1/interactions"))
         .header("x-goog-api-key", super::support::CLIENT_KEY)
         .json(&json!({
             "model":"bridge-chat",
@@ -756,7 +756,7 @@ async fn downstream_interactions_stateless_auth_tools_cross_bridge_and_discovery
     assert_eq!(chat_json["usage"]["total_tokens"], 19);
 
     let chat_fail = client
-        .post(format!("{base}/v1beta/interactions"))
+        .post(format!("{base}/v1/interactions"))
         .header("x-goog-api-key", super::support::CLIENT_KEY)
         .json(&json!({"model":"bridge-chat","input":"fail-midstream","stream":true}))
         .send()
@@ -776,7 +776,7 @@ async fn downstream_interactions_stateless_auth_tools_cross_bridge_and_discovery
         ("bridge-messages", "from-messages"),
     ] {
         let resp = client
-            .post(format!("{base}/v1beta/interactions"))
+            .post(format!("{base}/v1/interactions"))
             .header("x-goog-api-key", super::support::CLIENT_KEY)
             .json(&json!({"model": model_id, "input": "hello"}))
             .send()

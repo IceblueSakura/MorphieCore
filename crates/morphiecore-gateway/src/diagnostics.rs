@@ -26,7 +26,7 @@ pub(super) fn operation(path: &str) -> &'static str {
         "/v1/chat/completions" => "chat",
         "/v1/responses" => "responses",
         "/v1/messages" => "messages",
-        path if path == "/v1beta/interactions" || path.starts_with("/v1beta/interactions/") => {
+        path if path == "/v1/interactions" || path.starts_with("/v1/interactions/") => {
             "interactions"
         }
         "/v1/embeddings" => "embeddings",

@@ -1,4 +1,4 @@
-//! Downstream Google Interactions API (`POST /v1beta/interactions`) client boundary.
+//! Downstream Google Interactions API (`POST /v1/interactions`) client boundary.
 //! Distinct from upstream native `TargetContract` and `GenerationSseDecoder`.
 pub mod projection;
 mod request;

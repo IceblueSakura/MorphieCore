@@ -245,7 +245,7 @@ Adaptive `thinking.block_binding` accepts `null`/`{}` exactly and omits `prefix_
 
 ### Google Interactions
 
-Configure `google-genai` against the gateway origin (`http://127.0.0.1:8080`), which targets `/v1beta/interactions` by default using `x-goog-api-key`:
+Configure `google-genai` against the gateway origin (`http://127.0.0.1:8080`), which targets `/v1/interactions` by default using `x-goog-api-key`:
 
 ```json
 {
@@ -257,7 +257,7 @@ Configure `google-genai` against the gateway origin (`http://127.0.0.1:8080`), w
 
 - **Inputs & replay:** Accepts string input, a single content part, an array of content parts (`text`, `image`, `audio`, `video`, `document`), or an array of Interactions steps (`user_input`, `model_output`, `thought`, `function_call`, `function_result`). `thought` `summary` and MorphieCore-sealed `mc1.` `signature` values round-trip cleanly; unsealed foreign signatures reject without fabricated replay metadata.
 - **Generation controls:** Supports `system_instruction`, function `tools`, `generation_config` (`temperature`, `top_p`, `seed`, `stop_sequences`, `max_output_tokens`, `thinking_level`, `thinking_summaries`, `tool_choice` including `"validated"` and `allowed_tools`), `response_format` (`type: "text"` with `text/plain` or `application/json` + optional JSON Schema), `labels`, `service_tier` (`standard`, `flex`, `priority`), `response_modalities: ["text"]`, and SSE (`interaction.created`, `step.{start,delta,stop}`, `interaction.completed`).
-- **Pre-dispatch rejections:** `store: true`, `background: true`, non-null `previous_interaction_id`, non-null `continuation_token`, and `/v1beta/interactions/{id}` or `/cancel` return `400 stateful_api_disabled` after auth. Hosted tools (`google_search`, `code_execution`, `url_context`, `file_search`, `google_maps`, `computer_use`, `mcp_server`, `retrieval`), managed `agent`/`agent_config`/`max_total_tokens`, `environment`, `webhook_config`, `cached_content`, non-empty `safety_settings`, `service_tier: "deferred"`, and non-text output modalities/media configs reject with `400 invalid_request`.
+- **Pre-dispatch rejections:** `store: true`, `background: true`, non-null `previous_interaction_id`, non-null `continuation_token`, and `/v1/interactions/{id}` or `/cancel` return `400 stateful_api_disabled` after auth. Hosted tools (`google_search`, `code_execution`, `url_context`, `file_search`, `google_maps`, `computer_use`, `mcp_server`, `retrieval`), managed `agent`/`agent_config`/`max_total_tokens`, `environment`, `webhook_config`, `cached_content`, non-empty `safety_settings`, `service_tier: "deferred"`, and non-text output modalities/media configs reject with `400 invalid_request`.
 
 ### Chat custom tools
 
@@ -325,9 +325,9 @@ Stateful upstream/downstream APIs are experimental and disabled until explicit u
 | `GET /v1/responses/{response_id}` | Reject without retrieving a snapshot |
 | `DELETE /v1/responses/{response_id}` | Reject without deleting a snapshot |
 | `GET /v1/responses/{response_id}/input_items` | Reject without resolving or listing history |
-| `GET /v1beta/interactions/{id}` | Reject without retrieving an interaction |
-| `DELETE /v1beta/interactions/{id}` | Reject without deleting an interaction |
-| `POST /v1beta/interactions/{id}/cancel` | Reject without cancelling a background interaction |
+| `GET /v1/interactions/{id}` | Reject without retrieving an interaction |
+| `DELETE /v1/interactions/{id}` | Reject without deleting an interaction |
+| `POST /v1/interactions/{id}/cancel` | Reject without cancelling a background interaction |
 
 Google ordinary text/call signatures without a lawful standard carrier still reject. Experimental storage cannot rescue them; do not delete signatures, invent a replay field or promote them to reasoning. Native reasoning carriers and advisory conversation/cache affinity retain their separate contracts.
 

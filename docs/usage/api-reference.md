@@ -35,10 +35,10 @@ See [Client Requests](client-requests.md) for generation protocols and [OpenAPI]
 | `GET /v1/responses/{response_id}/input_items` | Experimental and disabled: authenticated requests return 400 |
 | `POST /v1/chat/completions` | Chat Completions, JSON or SSE |
 | `POST /v1/messages` | Messages, JSON or SSE, using the model's configured candidates |
-| `POST /v1beta/interactions` | Google Interactions, JSON or SSE, using the model's configured candidates |
-| `GET /v1beta/interactions/{id}` | Experimental and disabled: authenticated requests return 400 |
-| `DELETE /v1beta/interactions/{id}` | Experimental and disabled: authenticated requests return 400 |
-| `POST /v1beta/interactions/{id}/cancel` | Experimental and disabled: authenticated requests return 400 |
+| `POST /v1/interactions` | Google Interactions, JSON or SSE, using the model's configured candidates |
+| `GET /v1/interactions/{id}` | Experimental and disabled: authenticated requests return 400 |
+| `DELETE /v1/interactions/{id}` | Experimental and disabled: authenticated requests return 400 |
+| `POST /v1/interactions/{id}/cancel` | Experimental and disabled: authenticated requests return 400 |
 
 Standalone endpoints require explicit model activation:
 
@@ -268,7 +268,7 @@ All Generation responses (JSON, SSE, and pre-frame failure streams) and successf
 
 ## Errors and limits
 
-OpenAI routes return `{"error":{"message","type","param","code"}}`. Messages errors, including authentication failures before body polling, use Anthropic's `{"type":"error","error":{"type","message"}}` envelope. Google Interactions routes (`/v1beta/interactions*`), including authentication and disabled-stateful rejections, return `{"error":{"code","message"}}`. Unclassified Messages errors put the public error code in the message, for example `The request could not be completed (upstream_error).` Messages 401 errors use `authentication_error`.
+OpenAI routes return `{"error":{"message","type","param","code"}}`. Messages errors, including authentication failures before body polling, use Anthropic's `{"type":"error","error":{"type","message"}}` envelope. Google Interactions routes (`/v1/interactions*`), including authentication and disabled-stateful rejections, return `{"error":{"code","message"}}`. Unclassified Messages errors put the public error code in the message, for example `The request could not be completed (upstream_error).` Messages 401 errors use `authentication_error`.
 
 When Standard Chat planning is blocked by required thinking history, HTTP 400 uses `error.type:"invalid_request_error"` and `error.code:"reasoning_history_required"`. Its fixed message explains the missing history carrier and suggests an explicit off request or a compatible model/API. The gateway neither dispatches the rejected request nor retries it with different thinking settings. This is a JSON error before SSE starts, including for `stream:true`; it needs no diagnostic extension. In mixed rejected routes, the first configured blocking candidate supplies the planning diagnosis.
 
