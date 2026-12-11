@@ -1,4 +1,4 @@
-"""Pinned Google GenAI SDK (`google-genai==2.33.0`) Interactions over loopback gateway."""
+"""Pinned Google GenAI SDK (`google-genai==3.9.0`) Interactions over loopback gateway."""
 import json
 import sys
 from urllib.parse import urlsplit

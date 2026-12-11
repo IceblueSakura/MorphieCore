@@ -1,4 +1,4 @@
-//! Pinned `google-genai==2.33.0` Interactions SDK against real Router + synthetic Provider.
+//! Pinned `google-genai==3.9.0` Interactions SDK against real Router + synthetic Provider.
 use super::{ServerGuard, child_process};
 use axum::{
     Json, Router,

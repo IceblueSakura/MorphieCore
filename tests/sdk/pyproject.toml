@@ -1,12 +1,12 @@
 [project]
 name = "morphiecore-sdk-tests"
 version = "0.1.0"
-requires-python = ">=3.13,<3.14"
+requires-python = ">=3.14,<3.15"
 dependencies = [
-    "openai==3.37.0",
-    "httpx2==2.16.0",
-    "anthropic==2.1.0",
-    "google-genai==2.33.0",
+    "openai==3.66.0",
+    "httpx2==2.18.1",
+    "anthropic==2.20.0",
+    "google-genai==3.9.0",
     "typesafe-sdk[zstd]==0.7.6",
 ]
 

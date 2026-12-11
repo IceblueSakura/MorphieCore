@@ -20,7 +20,7 @@ with httpx.Client(trust_env=False) as http:
         http_client=http,
     )
 
-    # 1. Speech SSE (openai-python 3.37.0 exposes stream_format="sse" via raw/streaming response)
+    # 1. Speech SSE (openai-python 3.66.0 exposes stream_format="sse" via raw/streaming response)
     with client.audio.speech.with_streaming_response.create(
         model="public-speech",
         input="stream me",
