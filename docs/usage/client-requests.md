@@ -13,6 +13,7 @@ See [Gateway Configuration](gateway-configuration.md) for schemas/keys, [Deploym
   - [Shared request rules](#shared-request-rules)
   - [End-user attribution](#end-user-attribution)
   - [Messages profile and cache markers](#messages-profile-and-cache-markers)
+  - [Google Interactions](#google-interactions)
   - [Chat custom tools](#chat-custom-tools)
   - [Unsupported controls and delivery](#unsupported-controls-and-delivery)
   - [Image input](#image-input)
@@ -21,14 +22,15 @@ See [Gateway Configuration](gateway-configuration.md) for schemas/keys, [Deploym
 
 ## Send a request
 
-Set the SDK `base_url` to `http://127.0.0.1:8080/v1` and `api_key` to the Agent's `key` from [auth.json](gateway-configuration.md#agent-api-keys). Anthropic clients use the bare origin, `http://127.0.0.1:8080`.
+Set the SDK `base_url` to `http://127.0.0.1:8080/v1` and `api_key` to the Agent's `key` from [auth.json](gateway-configuration.md#agent-api-keys). Anthropic and Google Interactions (`google-genai`) clients use the bare origin, `http://127.0.0.1:8080`.
 
 Send JSON with `Content-Type: application/json` and exactly one credential header:
 
-- `Authorization: Bearer <key>`, or
-- `x-api-key: <key>`.
+- `Authorization: Bearer <key>`,
+- `x-api-key: <key>`, or
+- `x-goog-api-key: <key>`.
 
-Both forms work at ingress. Repeated headers or both forms together are rejected, even if they carry the same token.
+All three forms work at ingress. Repeated headers or multiple forms together are rejected, even if they carry the same token.
 
 ### Responses
 
@@ -241,6 +243,22 @@ Local controls on user/assistant messages, null local configuration/effort, loca
 
 Adaptive `thinking.block_binding` accepts `null`/`{}` exactly and omits `prefix_mismatch_behavior:"drop_block"` under `messages.omit-block-binding.v1`; this never bypasses gateway signature/origin or historical-prefix checks. Explicit `"error"` rejects because public intake cannot promise that enforcement.
 
+### Google Interactions
+
+Configure `google-genai` against the gateway origin (`http://127.0.0.1:8080`), which targets `/v1beta/interactions` by default using `x-goog-api-key`:
+
+```json
+{
+  "model": "configured-public-model",
+  "input": [{"type": "user_input", "content": [{"type": "text", "text": "Reply with pong."}]}],
+  "store": false
+}
+```
+
+- **Inputs & replay:** Accepts string input, a single content part, an array of content parts (`text`, `image`, `audio`, `video`, `document`), or an array of Interactions steps (`user_input`, `model_output`, `thought`, `function_call`, `function_result`). `thought` `summary` and MorphieCore-sealed `mc1.` `signature` values round-trip cleanly; unsealed foreign signatures reject without fabricated replay metadata.
+- **Generation controls:** Supports `system_instruction`, function `tools`, `generation_config` (`temperature`, `top_p`, `seed`, `stop_sequences`, `max_output_tokens`, `thinking_level`, `thinking_summaries`, `tool_choice` including `"validated"` and `allowed_tools`), `response_format` (`type: "text"` with `text/plain` or `application/json` + optional JSON Schema), `labels`, `service_tier` (`standard`, `flex`, `priority`), `response_modalities: ["text"]`, and SSE (`interaction.created`, `step.{start,delta,stop}`, `interaction.completed`).
+- **Pre-dispatch rejections:** `store: true`, `background: true`, non-null `previous_interaction_id`, non-null `continuation_token`, and `/v1beta/interactions/{id}` or `/cancel` return `400 stateful_api_disabled` after auth. Hosted tools (`google_search`, `code_execution`, `url_context`, `file_search`, `google_maps`, `computer_use`, `mcp_server`, `retrieval`), managed `agent`/`agent_config`/`max_total_tokens`, `environment`, `webhook_config`, `cached_content`, non-empty `safety_settings`, `service_tier: "deferred"`, and non-text output modalities/media configs reject with `400 invalid_request`.
+
 ### Chat custom tools
 
 For custom-capable targets, Chat JSON uses `{"type":"custom","custom":{"name":"sql","format":{"type":"text"}}}` (or `"format":{"type":"grammar","grammar":{"syntax":"regex","definition":"SELECT [0-9]+"}}`) definitions and `{"type":"custom","custom":{"name":"sql"}}` choices. Calls retain raw `custom.input`; return their ID through an ordinary `role:"tool"` message immediately after its preceding typed call ID.
@@ -266,6 +284,7 @@ Select an activated public model that admits image input. A tool-result image al
 | Chat Completions | `image_url` | No tool-message carrier; clients may send a separate user image themselves |
 | Responses | `input_image` | `function_call_output.output` array |
 | Messages | `image` with a base64 or URL source | `tool_result.content` array |
+| Interactions | `image` with inline `data` or `uri` | `function_result.result` array |
 
 Responses tool images require a Responses or native upstream carrier. All Generation client protocols use the model's configured candidates, so a tool image still fails on a Chat upstream. The gateway does not move tool media to another role, because standard Chat has no tool-media carrier.
 
@@ -306,6 +325,9 @@ Stateful upstream/downstream APIs are experimental and disabled until explicit u
 | `GET /v1/responses/{response_id}` | Reject without retrieving a snapshot |
 | `DELETE /v1/responses/{response_id}` | Reject without deleting a snapshot |
 | `GET /v1/responses/{response_id}/input_items` | Reject without resolving or listing history |
+| `GET /v1beta/interactions/{id}` | Reject without retrieving an interaction |
+| `DELETE /v1beta/interactions/{id}` | Reject without deleting an interaction |
+| `POST /v1beta/interactions/{id}/cancel` | Reject without cancelling a background interaction |
 
 Google ordinary text/call signatures without a lawful standard carrier still reject. Experimental storage cannot rescue them; do not delete signatures, invent a replay field or promote them to reasoning. Native reasoning carriers and advisory conversation/cache affinity retain their separate contracts.
 

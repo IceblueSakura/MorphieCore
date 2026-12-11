@@ -3,11 +3,7 @@ use super::projection::{
     call_arguments_object, check_context_empty, encode_usage, service_tier_wire, status_wire,
     timestamp_iso8601, validate_metadata, validate_tool_calls,
 };
-use crate::{
-    CodecError, DecodedResponse,
-    failure::CarrierReason,
-    semantic::task::generation::*,
-};
+use crate::{CodecError, DecodedResponse, failure::CarrierReason, semantic::task::generation::*};
 use serde_json::{Map, Value, json};
 
 pub fn encode_client_response(
@@ -131,8 +127,9 @@ pub fn encode_client_response(
     out.insert("steps".into(), Value::Array(steps));
 
     if let Some(class) = response.metadata.context.service_class() {
-        let tier = service_tier_wire(*class)
-            .ok_or(CodecError::Unsupported(CarrierReason::Field(crate::conversion::generation::Field::ServiceClass)))?;
+        let tier = service_tier_wire(*class).ok_or(CodecError::Unsupported(
+            CarrierReason::Field(crate::conversion::generation::Field::ServiceClass),
+        ))?;
         out.insert("service_tier".into(), json!(tier));
     }
 
@@ -152,7 +149,9 @@ mod tests {
         conversion::generation::EvidenceDelta,
         fidelity::FidelityRecords,
         semantic::{
-            context::{ReportPhase, ResponseContext, ResponseReport, ResponseReports, ServiceClass},
+            context::{
+                ReportPhase, ResponseContext, ResponseReport, ResponseReports, ServiceClass,
+            },
             value::Text,
         },
     };

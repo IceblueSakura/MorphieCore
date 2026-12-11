@@ -24,9 +24,10 @@ impl ClientAdapter {
             (ClientProtocol::Chat, Reasoning) if self.omits_readable_reasoning() => {
                 Omit(Rule::OMIT_CHAT_READABLE_REASONING)
             }
-            (ClientProtocol::Chat | ClientProtocol::Messages | ClientProtocol::Interactions, Phase) => {
-                Omit(Rule::OMIT_DELIVERY_MESSAGE_PHASE)
-            }
+            (
+                ClientProtocol::Chat | ClientProtocol::Messages | ClientProtocol::Interactions,
+                Phase,
+            ) => Omit(Rule::OMIT_DELIVERY_MESSAGE_PHASE),
             (ClientProtocol::Messages, ExecutionHints) => Omit(Rule::OMIT_MESSAGES_EXECUTION_HINTS),
             (ClientProtocol::Interactions, ExecutionHints) => {
                 Omit(Rule::OMIT_INTERACTIONS_EXECUTION_HINTS)

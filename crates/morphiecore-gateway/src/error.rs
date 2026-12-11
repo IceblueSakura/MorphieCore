@@ -685,7 +685,11 @@ fn interactions_errors_preserve_status_and_google_error_envelope() {
         let (rendered, body) = error.interactions_error();
         assert_eq!(rendered.as_u16(), status);
         assert_eq!(body["error"]["code"], code);
-        assert!(body["error"]["message"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        );
         assert!(body.get("type").is_none());
     }
 }

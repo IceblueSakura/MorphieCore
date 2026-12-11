@@ -65,11 +65,14 @@ fn returned(protocol: ClientProtocol, body: &Value) -> Value {
             {"role":"user","content":"continue"}]}),
         ClientProtocol::Responses => json!({"model":"public","input":body["output"]}),
         ClientProtocol::Interactions => {
-            let steps: Vec<Value> = [json!({"type":"user_input","content":[{"type":"text","text":"go"}]})]
-                .into_iter()
-                .chain(body["steps"].as_array().cloned().unwrap_or_default())
-                .chain([json!({"type":"user_input","content":[{"type":"text","text":"continue"}]})])
-                .collect();
+            let steps: Vec<Value> =
+                [json!({"type":"user_input","content":[{"type":"text","text":"go"}]})]
+                    .into_iter()
+                    .chain(body["steps"].as_array().cloned().unwrap_or_default())
+                    .chain([
+                        json!({"type":"user_input","content":[{"type":"text","text":"continue"}]}),
+                    ])
+                    .collect();
             json!({"model":"public","input":steps})
         }
     }

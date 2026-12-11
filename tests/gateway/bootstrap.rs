@@ -567,7 +567,7 @@ async fn binary_bootstraps_default_home_files_and_ignores_environment_keys() {
             .as_array()
             .unwrap()
             .len(),
-        3
+        4
     );
     // No admitted request is issued: the synthetic key must never reach a Provider.
     assert_eq!(calls.load(Ordering::SeqCst), 0);

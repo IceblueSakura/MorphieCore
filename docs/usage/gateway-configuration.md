@@ -131,7 +131,7 @@ morphiecore --config "$ROOT/gateway.json" --explain --json
 | `name` | Optional display label; defaults to empty, up to 256 UTF-8 bytes, no control characters |
 | `desc` | Optional maintenance description; defaults to empty, up to 2048 UTF-8 bytes |
 
-Records reject unknown fields and unexpected `null` values; duplicate IDs or keys reject startup. Authentication binds `agent_id` strictly from `key` (via Bearer or `x-api-key`); headers/body cannot select or override it. There is no per-Agent ACL or quota system—keep `agent_id` stable when rotating a key, remove a record and restart to revoke access, and never reuse a retired `agent_id` for a different Agent.
+Records reject unknown fields and unexpected `null` values; duplicate IDs or keys reject startup. Authentication binds `agent_id` strictly from `key` (via Bearer, `x-api-key`, or `x-goog-api-key`); headers/body cannot select or override it. There is no per-Agent ACL or quota system—keep `agent_id` stable when rotating a key, remove a record and restart to revoke access, and never reuse a retired `agent_id` for a different Agent.
 
 ### Failure diagnostics
 

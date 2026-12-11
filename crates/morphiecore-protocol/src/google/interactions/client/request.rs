@@ -162,7 +162,9 @@ pub fn is_stateful_request(bytes: &[u8]) -> Result<bool, CodecError> {
     };
     let store_true = o.get("store") == Some(&Value::Bool(true));
     let background_true = o.get("background") == Some(&Value::Bool(true));
-    let prev_id = o.get("previous_interaction_id").is_some_and(Value::is_string);
+    let prev_id = o
+        .get("previous_interaction_id")
+        .is_some_and(Value::is_string);
     let cont_token = o.get("continuation_token").is_some_and(Value::is_string);
     Ok(store_true || background_true || prev_id || cont_token)
 }
@@ -221,7 +223,14 @@ impl Intake {
         let allowed = match kind.as_str() {
             "text" => &["type", "text", "annotations"][..],
             "image" => &["type", "data", "mime_type", "uri", "resolution"][..],
-            "audio" => &["type", "data", "mime_type", "uri", "channels", "sample_rate"][..],
+            "audio" => &[
+                "type",
+                "data",
+                "mime_type",
+                "uri",
+                "channels",
+                "sample_rate",
+            ][..],
             "video" => &[
                 "type",
                 "data",
@@ -259,7 +268,9 @@ impl Intake {
                         "low" => ImageDetail::Low,
                         "high" => ImageDetail::High,
                         "ultra_high" => ImageDetail::Original,
-                        "medium" => return Err(CodecError::Unsupported(CarrierReason::Unavailable)),
+                        "medium" => {
+                            return Err(CodecError::Unsupported(CarrierReason::Unavailable));
+                        }
                         _ => return Err(CodecError::invalid()),
                     }),
                     _ => return Err(CodecError::invalid()),
@@ -333,7 +344,10 @@ impl Intake {
             .enumerate()
             .map(|(idx, value)| {
                 let content = self.decode_content_part(value, false, ignored)?;
-                Ok(Part::new(PartId::scoped(self.scope, base + idx as u64), content))
+                Ok(Part::new(
+                    PartId::scoped(self.scope, base + idx as u64),
+                    content,
+                ))
             })
             .collect::<Result<Vec<_>, CodecError>>()?;
         self.push_item(Item::Message(Message {
@@ -501,7 +515,9 @@ fn decode_step(
                     .ok_or(CodecError::invalid())?;
                 parts.push(Part::new(
                     PartId::scoped(intake.scope, base + idx as u64),
-                    ContentPart::Text(text_allowing_empty(raw, "Interactions model_output")?.into()),
+                    ContentPart::Text(
+                        text_allowing_empty(raw, "Interactions model_output")?.into(),
+                    ),
                 ));
             }
             intake.push_item(Item::Message(Message {
@@ -588,8 +604,7 @@ fn decode_step(
                 .get("arguments")
                 .filter(|v| v.is_object())
                 .ok_or(CodecError::invalid())?;
-            let raw_args =
-                serde_json::to_string(arguments).map_err(|_| CodecError::invalid())?;
+            let raw_args = serde_json::to_string(arguments).map_err(|_| CodecError::invalid())?;
             if raw_args.len() > MAX_TEXT_BYTES {
                 return Err(CodecError::Limit);
             }
@@ -641,9 +656,10 @@ fn decode_step(
                     let mut parts = Vec::with_capacity(items.len());
                     for (idx, sub) in items.iter().enumerate() {
                         let content = match intake.decode_content_part(sub, true, ignored)? {
-                            ContentPart::Text(t) => InputPart::Text(
-                                text_allowing_empty(t.as_str(), "Interactions result text")?,
-                            ),
+                            ContentPart::Text(t) => InputPart::Text(text_allowing_empty(
+                                t.as_str(),
+                                "Interactions result text",
+                            )?),
                             ContentPart::Resource(r) => InputPart::Resource(r),
                             _ => return Err(CodecError::Unsupported(CarrierReason::Unavailable)),
                         };
@@ -657,7 +673,10 @@ fn decode_step(
                 _ => return Err(CodecError::invalid()),
             };
             intake.push_item(Item::ToolResult(ToolResult {
-                call_id: Some(text_required(call_id, "Interactions function_result call_id")?),
+                call_id: Some(text_required(
+                    call_id,
+                    "Interactions function_result call_id",
+                )?),
                 cache: None,
                 name,
                 output,
@@ -693,7 +712,11 @@ fn decode_tools(
         if kind != "function" {
             return Err(CodecError::invalid());
         }
-        keep(&mut clone, &["type", "name", "description", "parameters"], ignored);
+        keep(
+            &mut clone,
+            &["type", "name", "description", "parameters"],
+            ignored,
+        );
         let o = clone.as_object().ok_or(CodecError::invalid())?;
         let name = o
             .get("name")
@@ -946,16 +969,20 @@ fn decode_response_format(
                 (None | Some("text/plain"), None) => Ok(Some(OutputConstraint::Text)),
                 (None | Some("text/plain"), Some(_)) => Err(CodecError::invalid()),
                 (Some("application/json"), None) => Ok(Some(OutputConstraint::JsonObject)),
-                (Some("application/json"), Some(schema)) => Ok(Some(OutputConstraint::JsonSchema {
-                    name: None,
-                    description: None,
-                    schema,
-                    strict: None,
-                })),
+                (Some("application/json"), Some(schema)) => {
+                    Ok(Some(OutputConstraint::JsonSchema {
+                        name: None,
+                        description: None,
+                        schema,
+                        strict: None,
+                    }))
+                }
                 _ => Err(CodecError::Unsupported(CarrierReason::Unavailable)),
             }
         }
-        Some("image" | "audio" | "video") => Err(CodecError::Unsupported(CarrierReason::Unavailable)),
+        Some("image" | "audio" | "video") => {
+            Err(CodecError::Unsupported(CarrierReason::Unavailable))
+        }
         // Deprecated v1beta raw JSON Schema paired with `response_mime_type`.
         _ => {
             if deprecated_mime != Some("application/json") {
@@ -1059,7 +1086,8 @@ pub fn decode_client_request(bytes: &[u8]) -> Result<Request, CodecError> {
     let mut settings = GenerationSettings::default();
     if let Some(system) = o.get("system_instruction").filter(|v| !v.is_null()) {
         let s = system.as_str().ok_or(CodecError::invalid())?;
-        settings.instructions = Some(text_allowing_empty(s, "Interactions system_instruction")?.into());
+        settings.instructions =
+            Some(text_allowing_empty(s, "Interactions system_instruction")?.into());
     }
 
     if let Some(tools) = o.get("tools").filter(|v| !v.is_null()) {
@@ -1152,10 +1180,9 @@ mod tests {
             Some("Be brief.")
         );
 
-        let single_content = decode_client_request(
-            br#"{"model":"m","input":{"type":"text","text":"single"}}"#,
-        )
-        .unwrap();
+        let single_content =
+            decode_client_request(br#"{"model":"m","input":{"type":"text","text":"single"}}"#)
+                .unwrap();
         assert_eq!(single_content.task.semantic.items().len(), 1);
 
         let content_array = decode_client_request(
@@ -1197,7 +1224,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(steps.task.semantic.items().len(), 4);
-        assert_eq!(steps.service_policy, Some(ServicePolicy::PriorityProcessing));
+        assert_eq!(
+            steps.service_policy,
+            Some(ServicePolicy::PriorityProcessing)
+        );
         assert_eq!(
             steps.task.semantic.settings().effort,
             Some(EffortControl {

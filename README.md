@@ -1,6 +1,6 @@
 # MorphieCore
 
-MorphieCore is a local gateway that hides LLM Provider differences behind a single typed Intermediate Representation (IR). Clients communicate via OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages; upstream protocols also include Google Interactions.
+MorphieCore is a local gateway that hides LLM Provider differences behind a single typed Intermediate Representation (IR). Clients communicate via OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, or Google Interactions (`/v1beta/interactions`); upstream protocols also include Google Interactions.
 
 `pi`, `opencode`, and `codex` are the primary verified clients. See [current status](docs/roadmap/index.md#current-status) for active scope and roadmap gates.
 

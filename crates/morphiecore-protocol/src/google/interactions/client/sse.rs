@@ -179,10 +179,7 @@ impl ClientEventEncoder {
                 }
                 other => other,
             };
-            if self.started
-                && self.service_class.is_some()
-                && self.service_class != projected
-            {
+            if self.started && self.service_class.is_some() && self.service_class != projected {
                 return Err(CodecError::Unsupported(CarrierReason::Field(
                     Field::ServiceClass,
                 )));
@@ -549,7 +546,8 @@ impl ClientEventEncoder {
                     }
                 }
             }
-            StreamEvent::PartFinished { item, part } | StreamEvent::PartInterrupted { item, part } => {
+            StreamEvent::PartFinished { item, part }
+            | StreamEvent::PartInterrupted { item, part } => {
                 let Some((open_item, step)) = self.open.as_mut() else {
                     return Err(CodecError::invalid());
                 };
@@ -608,7 +606,8 @@ impl ClientEventEncoder {
                     }
                     OpenStep::ModelOutput { index, active_part } => {
                         if active_part.is_some()
-                            && *status != crate::semantic::task::generation::ItemLifecycle::Incomplete
+                            && *status
+                                != crate::semantic::task::generation::ItemLifecycle::Incomplete
                         {
                             return Err(CodecError::invalid());
                         }
@@ -625,7 +624,8 @@ impl ClientEventEncoder {
                             return Err(CodecError::Unsupported(CarrierReason::Replay));
                         }
                         if active_part.is_some()
-                            && *status != crate::semantic::task::generation::ItemLifecycle::Incomplete
+                            && *status
+                                != crate::semantic::task::generation::ItemLifecycle::Incomplete
                         {
                             return Err(CodecError::invalid());
                         }

@@ -20,6 +20,8 @@ mod embeddings;
 mod gateway_sdk;
 #[path = "sdk/google_tool_history.rs"]
 mod google_tool_history;
+#[path = "sdk/interactions.rs"]
+mod interactions_sdk;
 #[path = "sdk/messages.rs"]
 mod messages_sdk;
 #[path = "sdk/messages_tool_loop.rs"]

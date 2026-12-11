@@ -165,16 +165,14 @@ impl ImageCase {
                         "description":"Inspect image"
                     }]);
                     value["input"] = json!([
-                        {"role":"user","content":"Inspect the tool image."},
-                        {"role":"model","content":[{"type":"function_call","id":"image_call","name":"inspect","arguments":{}}]},
-                        {"role":"user","content":[{"type":"function_result","call_id":"image_call","name":"inspect","result":[image]}]}
+                        {"type":"user_input","content":[{"type":"text","text":"Inspect the tool image."}]},
+                        {"type":"function_call","id":"image_call","name":"inspect","arguments":{}},
+                        {"type":"function_result","call_id":"image_call","name":"inspect","result":[image]}
                     ]);
                 } else {
                     value["input"] = json!([
-                        {"role":"user","content":[
-                            {"type":"text","text":"Describe this image."},
-                            image
-                        ]}
+                        {"type":"text","text":"Describe this image."},
+                        image
                     ]);
                 }
             }

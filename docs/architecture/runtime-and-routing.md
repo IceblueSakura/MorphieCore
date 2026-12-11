@@ -261,7 +261,7 @@ An edit holds a read lease through delivery; deletion needs an exclusive lease. 
   See [operation](../usage/credentials-and-diagnostics.md#oauth) and [implementation references](../refs/2026-11-02-account-recovery-sources.md).
 - **Automatic OAuth renewal:** Startup owns the deduplicated maintenance registry, including configured disabled or route-unreferenced accounts. Listener-owned renewal consumes that registry and rotates credentials serially under account locks. [OAuth maintenance](#oauth-maintenance) owns cancellation and replacement-verification checkpoints.
 - **API-key access:** Startup binds a reference; borrowing enforces enabled state, quarantine, record/epoch/generation identity and material digest. No separate strict-binding policy is maintained.
-- **Ingress Auth:** Binds exactly one configured Agent key via Bearer token or `x-api-key`.
+- **Ingress Auth:** Binds exactly one configured Agent key via Bearer token, `x-api-key`, or `x-goog-api-key`.
 
 #### Trusted account targets
 

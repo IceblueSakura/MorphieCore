@@ -183,9 +183,13 @@ pub(crate) fn prepare_interactions(
     if client::is_stateful_request(bytes).map_err(invalid_request(report))? {
         return Err(ApiError::stateful_disabled());
     }
-    prepare_in(state, ClientProtocol::Interactions, bytes, report, |entry| {
-        entry.client.decode_client_request(bytes)
-    })
+    prepare_in(
+        state,
+        ClientProtocol::Interactions,
+        bytes,
+        report,
+        |entry| entry.client.decode_client_request(bytes),
+    )
 }
 fn prepare_in(
     state: &Runtime,

@@ -241,51 +241,48 @@ impl ClientAdapter {
         {
             return Err(CodecError::Unsupported(CarrierReason::Safety).into());
         }
-        let encoder = match self {
-            Self::Messages => {
-                let encoder = crate::anthropic::messages::client::sse::ClientEventEncoder::new(
-                    metadata.required_id()?,
-                    &metadata.model,
-                )
-                .with_limits(limits)?;
-                let mut client = ClientEncoder::Messages(encoder);
-                client.update_metadata(metadata)?;
-                return Ok(client);
-            }
-            Self::Interactions => {
-                let secs = metadata
-                    .created
-                    .as_ref()
-                    .and_then(|n| n.as_u64())
-                    .ok_or(SseError::from(CodecError::Invalid(
-                        crate::failure::ShapeReason::Metadata,
-                    )))?;
-                let encoder = crate::google::interactions::client::ClientEventEncoder::new(
-                    metadata.required_id()?,
-                    &metadata.model,
-                    secs,
-                )
-                .with_limits(limits)?;
-                let mut client = ClientEncoder::Interactions(encoder);
-                client.update_metadata(metadata)?;
-                return Ok(client);
-            }
-            Self::OpenAi { adapter, contract } => match adapter.protocol {
-                GenerationApi::Chat => ClientEncoder::Chat(ChatSseEncoder::new(
-                    metadata,
-                    adapter.contract(contract),
-                    limits,
-                    options,
-                    padding,
-                )?),
-                GenerationApi::Responses => ClientEncoder::Responses(ResponsesSseEncoder::new(
-                    metadata,
-                    adapter.contract(contract),
-                    limits,
-                    padding,
-                )?),
-            },
-        };
+        let encoder =
+            match self {
+                Self::Messages => {
+                    let encoder = crate::anthropic::messages::client::sse::ClientEventEncoder::new(
+                        metadata.required_id()?,
+                        &metadata.model,
+                    )
+                    .with_limits(limits)?;
+                    let mut client = ClientEncoder::Messages(encoder);
+                    client.update_metadata(metadata)?;
+                    return Ok(client);
+                }
+                Self::Interactions => {
+                    let secs = metadata.created.as_ref().and_then(|n| n.as_u64()).ok_or(
+                        SseError::from(CodecError::Invalid(crate::failure::ShapeReason::Metadata)),
+                    )?;
+                    let encoder = crate::google::interactions::client::ClientEventEncoder::new(
+                        metadata.required_id()?,
+                        &metadata.model,
+                        secs,
+                    )
+                    .with_limits(limits)?;
+                    let mut client = ClientEncoder::Interactions(encoder);
+                    client.update_metadata(metadata)?;
+                    return Ok(client);
+                }
+                Self::OpenAi { adapter, contract } => match adapter.protocol {
+                    GenerationApi::Chat => ClientEncoder::Chat(ChatSseEncoder::new(
+                        metadata,
+                        adapter.contract(contract),
+                        limits,
+                        options,
+                        padding,
+                    )?),
+                    GenerationApi::Responses => ClientEncoder::Responses(ResponsesSseEncoder::new(
+                        metadata,
+                        adapter.contract(contract),
+                        limits,
+                        padding,
+                    )?),
+                },
+            };
         Ok(encoder)
     }
     /// Encode an error against the handed-off prefix, independent of the
