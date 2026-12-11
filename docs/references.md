@@ -27,20 +27,20 @@ Prefer official service contracts for semantics, versioned SDKs for concrete sha
 
 ### Regression release selection
 
-Resolved on **2026-10-23**. [tests/upstream/sources.lock.json](../tests/upstream/sources.lock.json) is the authority for release tags, commits, licenses and candidate fixture paths. Package execution is separately locked by Cargo, uv, npm and Nix. A source pin is not fixture integration, design acceptance or live compatibility.
+Resolved on **2026-12-11**. [tests/upstream/sources.lock.json](../tests/upstream/sources.lock.json) is the authority for release tags, commits, licenses and candidate fixture paths. Package execution is separately locked by Cargo, uv, npm and Nix. A source pin is not fixture integration, design acceptance or live compatibility.
 
 | Source | Stable selection |
 |---|---|
-| OpenAI Python / Node | 3.37.0 / 7.43.0 |
-| Anthropic Python / TypeScript | 2.1.0 / 1.1.0; API migration target `2026-10-21` |
-| Google Gen AI Python / JavaScript | 2.33.0 / 2.31.0; keep v1/v1beta contracts distinct |
-| Vercel | `ai` 7.0.150; OpenAI 4.0.101, Anthropic 4.0.87, Google 4.0.104; package release tags, not monorepo HEAD |
-| pi / OpenCode | earendil-works/pi 1.4.0 / OpenCode 1.19.4 reference sources; actual Agent acceptance uses current host-installed versions independently |
-| EventSource Parser | 4.1.2 |
+| OpenAI Python / Node | 3.66.0 / 7.72.0 |
+| Anthropic Python / TypeScript | 2.20.0 / 1.20.0; API migration target `2026-10-21` |
+| Google Gen AI Python / JavaScript | 3.9.0 / 3.9.0; keep v1/v1beta contracts distinct |
+| Vercel | `ai` 7.1.4; OpenAI 4.0.133, Anthropic 4.0.119, Google 4.0.138; package release tags, not monorepo HEAD |
+| pi / OpenCode | earendil-works/pi 1.9.1 / OpenCode 2.5.1 reference sources; actual Agent acceptance uses current host-installed versions independently |
+| EventSource Parser | 4.1.3 |
 | WPT / Google protobufs | Immutable source snapshots; these sources have no selected package release |
-| Codex | 0.172.0 reference source; actual Agent acceptance uses current host-installed versions independently |
+| Codex | 0.177.1 reference source; actual Agent acceptance uses current host-installed versions independently |
 
-OpenCode's selected release corresponds to npm `opencode-ai`. `pi` source uses the `earendil-works/pi` fork. Newer inspected SDK releases remain non-binding for regression pins.
+OpenCode pins the `anomalyco/opencode` GitHub release (`2.5.1`), distinct from the older npm `opencode-ai` package. `pi` source uses the `earendil-works/pi` fork. Newer inspected SDK releases remain non-binding for regression pins.
 
 ### Telemetry dependency selection
 
@@ -58,14 +58,12 @@ Historical revisions remain next to the specific dated observations that need th
 
 ### Recorded protocol artifacts
 
-The source lock also fingerprints four Google protocol artifacts. Exact URLs, SHA-256 values and source dates remain in [sources.lock.json](../tests/upstream/sources.lock.json), not a second hash catalog.
+The source lock also fingerprints two Google protocol artifacts. Exact URLs, SHA-256 values and source dates remain in [sources.lock.json](../tests/upstream/sources.lock.json), not a second hash catalog.
 
 | Artifact | Recorded version / revision |
 |---|---|
 | `google-interactions-v1` | `v1` |
 | `google-interactions-v1beta` | `v1beta` |
-| `google-generate-content-v1` | `v1` / `20261023` |
-| `google-generate-content-v1beta` | `v1beta` / `20261023` |
 
 These fingerprints are distinct from vendored regression assets. `tests/upstream/assets.py` verifies the asset lock, not these remote artifacts. See [Interactions source-access qualification](refs/2026-10-27-client-ir-boundaries.md) for the recorded 404 and hash-equality history.
 
