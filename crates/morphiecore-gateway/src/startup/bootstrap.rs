@@ -210,7 +210,8 @@ impl Bootstrap {
             "files_enabled": configuration.files.is_some(),
             "diagnostics":configuration.diagnostics.as_ref().map(|diagnostics| serde_json::json!({
                 "private_bodies":diagnostics.private_bodies,"body_bytes":diagnostics.body_bytes,
-                "timeline":diagnostics.timeline,"level":diagnostics.level
+                "timeline":diagnostics.timeline,"level":diagnostics.level,
+                "generation_usage":diagnostics.generation_usage
             })),
             "providers":limits.provider_recovery,
             "selections":plan.explanation,

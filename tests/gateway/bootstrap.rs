@@ -620,6 +620,7 @@ async fn write_synthetic_failure(log_file: std::path::PathBuf, private_bodies: b
             level: morphiecore::gateway::LogLevel::Warn,
             log_file,
             timeline: true,
+            generation_usage: false,
             private_bodies,
             body_bytes: 4096,
         })
@@ -645,6 +646,138 @@ async fn write_synthetic_failure(log_file: std::path::PathBuf, private_bodies: b
         .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     gate.shutdown_diagnostics().await;
+}
+
+#[tokio::test]
+async fn generation_usage_joins_json_and_streaming_requests_without_logging_secrets() {
+    use axum::{Json, body::Body, response::IntoResponse, routing::post};
+    use morphiecore::gateway::{DiagnosticsConfig, LogLevel};
+    use morphiecore_test_support::diagnostics::LogFile;
+    use tower::ServiceExt;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let _upstream = Guard(tokio::spawn(async move {
+        let upstream = Router::new().route(
+            "/chat/completions",
+            post(|Json(request): Json<Value>| async move {
+                let usage = json!({
+                    "prompt_tokens":10,"completion_tokens":2,"total_tokens":12,
+                    "prompt_tokens_details":{"cached_tokens":8}
+                });
+                if request["stream"] == true {
+                    let mut events = super::chat_wire::events(2);
+                    events.last_mut().unwrap()["usage"] = json!({
+                        "prompt_tokens":20,"completion_tokens":3,"total_tokens":23,
+                        "prompt_tokens_details":{"cached_tokens":0}
+                    });
+                    let mut body = events
+                        .iter()
+                        .map(|event| format!("data: {event}\n\n"))
+                        .collect::<String>();
+                    body.push_str("data: [DONE]\n\n");
+                    ([("content-type", "text/event-stream")], body).into_response()
+                } else {
+                    let mut response = super::chat_wire::response(2);
+                    if request["messages"][0]["content"] == "synthetic without usage" {
+                        response.as_object_mut().unwrap().remove("usage");
+                    } else {
+                        response["usage"] = usage;
+                    }
+                    Json(response).into_response()
+                }
+            }),
+        );
+        axum::serve(listener, upstream).await.unwrap();
+    }));
+
+    const SESSION: &str = "private-synthetic-session";
+    const PROMPT: &str = "private-synthetic-prompt";
+    for enabled in [false, true] {
+        let file = LogFile::new();
+        let gate = support::gateway(&origin, Default::default())
+            .with_diagnostics(DiagnosticsConfig {
+                log_file: file.path.clone(),
+                level: LogLevel::Info,
+                timeline: false,
+                generation_usage: enabled,
+                private_bodies: false,
+                body_bytes: 1024,
+            })
+            .unwrap();
+        for (session, prompt, stream) in [
+            (Some(SESSION), PROMPT, false),
+            (Some(SESSION), PROMPT, true),
+            (None, "synthetic without usage", false),
+        ] {
+            let mut request = axum::http::Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("x-api-key", support::CLIENT_KEY)
+                .header("agent_id", "forged-agent")
+                .header("content-type", "application/json");
+            if let Some(session) = session {
+                request = request.header("x-morphiecore-conversation-id", session);
+            }
+            let response = gate
+                .router()
+                .oneshot(
+                    request
+                        .body(Body::from(
+                            json!({"model":"public-model","stream":stream,
+                                "messages":[{"role":"user","content":prompt}]})
+                            .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200);
+            axum::body::to_bytes(response.into_body(), 65536)
+                .await
+                .unwrap();
+        }
+        gate.shutdown_diagnostics().await;
+        let logs = file.records();
+        let summaries: Vec<_> = logs
+            .iter()
+            .filter(|row| row["name"] == "gateway.operation.finished")
+            .map(|row| &row["attributes"])
+            .collect();
+        assert_eq!(summaries.len(), 3, "{summaries:?}");
+        if enabled {
+            let summary = |field: &str, value: Value| {
+                summaries.iter().find(|row| row[field] == value).unwrap()
+            };
+            let json = summary("usage.total_tokens", json!(12));
+            let stream = summary("usage.total_tokens", json!(23));
+            let no_usage = summary("usage.observed", json!(false));
+            assert_eq!(json["agent_id"], "fixture-agent");
+            assert_eq!(json["session_tag"].as_str().unwrap().len(), 32);
+            assert_eq!(json["session_tag"], stream["session_tag"]);
+            assert_eq!(json["usage.input_total_tokens"], 10);
+            assert_eq!(json["usage.cached_input_tokens"], 8);
+            assert_eq!(json["usage.output_tokens"], 2);
+            assert_eq!(json["usage.total_tokens"], 12);
+            assert_eq!(stream["usage.observed"], true);
+            assert_eq!(stream["usage.input_total_tokens"], 20);
+            assert_eq!(stream["usage.cached_input_tokens"], 0);
+            assert_eq!(no_usage["usage.observed"], false);
+            assert!(no_usage.get("usage.cached_input_tokens").is_none());
+            assert!(no_usage.get("session_tag").is_none());
+        } else {
+            assert!(
+                summaries
+                    .iter()
+                    .all(|summary| summary.get("usage.observed").is_none()
+                        && summary.get("session_tag").is_none())
+            );
+        }
+        let text = serde_json::to_string(&logs).unwrap();
+        for private in [support::CLIENT_KEY, SESSION, PROMPT, "forged-agent"] {
+            assert!(!text.contains(private));
+        }
+    }
 }
 
 #[tokio::test]

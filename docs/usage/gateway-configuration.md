@@ -143,6 +143,7 @@ Diagnostics are opt-in via `diagnostics`:
     "log_file": "diagnostics/events.jsonl",
     "level": "info",
     "timeline": false,
+    "generation_usage": false,
     "private_bodies": false,
     "body_bytes": 16384
   }
@@ -154,6 +155,7 @@ Diagnostics are opt-in via `diagnostics`:
 | `log_file` | Required regular file, absolute or relative to `gateway.json`. The private parent directory must already exist. |
 | `level` | `error`, `warn`, `info` (default) or `debug`. `info` includes request summaries and one-shot milestones. |
 | `timeline` | Default `false`. `true` adds completed spans and records milestones even at `warn`/`error`. |
+| `generation_usage` | Default `false`. At `info` or `debug`, adds Agent, opaque session grouping, and upstream token observations to [Generation request summaries](deployment.md#recent-generation-cache-usage). Independent of `timeline` and `private_bodies`. |
 | `private_bodies` | Default `false`; explicit opt-in for [Private failure context](#private-failure-context) |
 | `body_bytes` | Shared retained-body allowance in bytes; default `16384`, accepted `1024–65536` |
 

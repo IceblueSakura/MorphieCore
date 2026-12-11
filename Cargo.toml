@@ -37,6 +37,7 @@ rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.154", features = ["preserve_order", "arbitrary_precision", "raw_value"] }
 sha2 = "=0.11.1"
+blake3 = "=1.8.9"
 thiserror = "=2.0.21"
 strum = { version = "=0.28.0", features = ["derive"] }
 fs-mistrust = { version = "=0.16.0", default-features = false }

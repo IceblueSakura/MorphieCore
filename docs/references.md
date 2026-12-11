@@ -50,6 +50,7 @@ Resolved from published crate metadata:
 |---|---|---|
 | `tracing` | 0.1.44 / [`2d55f6f`](https://github.com/tokio-rs/tracing/tree/2d55f6faf9be83e7e4634129fb96813241aac2b8/tracing) | MIT |
 | `tracing-subscriber` | 0.3.23 / [`54ede4d`](https://github.com/tokio-rs/tracing/tree/54ede4d5d85a536aed5485c5213011d9ec961935/tracing-subscriber) | MIT |
+| `blake3` | [1.8.9](https://crates.io/crates/blake3/1.8.9), keyed diagnostic session tags | Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR CC0-1.0 |
 
 The scoped subscriber uses the [tracing layer and registry APIs](https://docs.rs/tracing-subscriber/0.3.23/tracing_subscriber/layer/). [Local diagnostics](usage/deployment.md#local-diagnostics) owns the JSONL and offline viewing workflow.
 

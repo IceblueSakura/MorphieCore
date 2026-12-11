@@ -2,6 +2,7 @@
 mod local;
 pub(super) mod request;
 pub(crate) mod upstream;
+mod usage;
 use crate::execution::AttemptError;
 pub use local::{DiagnosticsConfig, LogLevel};
 pub(super) use local::{Fields, Link};
@@ -101,6 +102,7 @@ pub(super) struct Trace {
     request: Request,
     attempt: Attempt,
     handoff: Handoff,
+    generation_usage: Option<Box<usage::Generation>>,
 }
 impl Trace {
     pub(super) fn routing_span(&self) -> Span {
@@ -193,6 +195,7 @@ impl Trace {
             },
             attempt: Attempt::default(),
             handoff: Handoff::default(),
+            generation_usage: None,
         }
     }
     pub(super) fn rejected(
@@ -219,6 +222,9 @@ impl Trace {
     }
     pub(super) fn begin_candidate(&mut self, ordinal: usize) {
         self.report.begin();
+        if let Some(usage) = &mut self.generation_usage {
+            usage.counts = None;
+        }
         if let Some(capture) = &self.capture {
             capture.begin(ordinal);
         }
@@ -372,6 +378,25 @@ impl Trace {
         self.operation_span
             .record("morphiecore.operation", self.request.operation);
         self.operation_span.record("morphiecore.model", public);
+    }
+    pub(super) fn generation_session(
+        &mut self,
+        conversation: &crate::semantic::context::ConversationContext,
+    ) {
+        if let Some(key) = self.sink.as_ref().and_then(Sink::usage_key)
+            && let Some(agent) = self.agent_id()
+        {
+            self.generation_usage =
+                Some(Box::new(usage::Generation::new(key, agent, conversation)));
+        }
+    }
+    pub(super) fn generation_usage(
+        &mut self,
+        response: &crate::semantic::task::generation::GenerationResponse,
+    ) {
+        if let Some(usage) = &mut self.generation_usage {
+            usage.counts = response.usage();
+        }
     }
     pub(super) fn planning_failure(&mut self, cause: &crate::execution::plan::PlanError) {
         use crate::execution::plan::{PlanError, RejectionReason};
@@ -704,6 +729,19 @@ impl Drop for Trace {
             }
             if let Some(outcome) = self.attempt.response_outcome {
                 fields.push(("morphiecore.response.outcome", json!(outcome)));
+            }
+            if let Some(usage) = &self.generation_usage {
+                usage.append(&mut fields);
+                for (name, value) in [
+                    ("agent_id", self.agent_id()),
+                    ("provider", self.attempt.provider.as_deref()),
+                    ("account", self.attempt.account.as_deref()),
+                    ("upstream_model", self.attempt.upstream_model.as_deref()),
+                ] {
+                    if let Some(value) = value {
+                        fields.push((name, Value::from(value)));
+                    }
+                }
             }
             fields
         });

@@ -383,6 +383,7 @@ async fn admit(
         admission::messages_version(request.headers())?;
     }
     let conversation = admission::conversation(request.headers())?;
+    trace.generation_session(&conversation);
     let bytes = read_body(
         state,
         request.into_body(),

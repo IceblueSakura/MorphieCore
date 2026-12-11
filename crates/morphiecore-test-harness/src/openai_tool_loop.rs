@@ -450,6 +450,7 @@ async fn start_with_recovery(
                 log_file: log_file.to_owned(),
                 timeline: true,
                 level: crate::morphiecore::gateway::LogLevel::Warn,
+                generation_usage: false,
                 private_bodies: false,
                 body_bytes: 1024,
             })

@@ -642,6 +642,7 @@ async fn oauth_http_and_durable_rotation_share_body_free_exported_context() {
         log_file: log_file.path.clone(),
         timeline: true,
         level: crate::LogLevel::Info,
+        generation_usage: false,
         private_bodies: false,
         body_bytes: 1024,
     })

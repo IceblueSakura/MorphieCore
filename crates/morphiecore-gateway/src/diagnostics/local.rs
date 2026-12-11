@@ -36,6 +36,8 @@ pub struct DiagnosticsConfig {
     #[serde(default)]
     pub timeline: bool,
     #[serde(default)]
+    pub generation_usage: bool,
+    #[serde(default)]
     pub private_bodies: bool,
     #[serde(default = "body_bytes")]
     pub body_bytes: usize,
@@ -405,6 +407,7 @@ pub(crate) struct Sink {
     output: Output,
     level: LogLevel,
     timeline: bool,
+    usage_key: Option<Arc<[u8; 32]>>,
 }
 impl Sink {
     pub(crate) fn open(config: &DiagnosticsConfig) -> io::Result<Self> {
@@ -412,8 +415,17 @@ impl Sink {
         let mut seed = [0; 8];
         getrandom::fill(&mut seed).map_err(io::Error::other)?;
         let seed = (u64::from_le_bytes(seed) & ((1 << 52) - 1)) + 1;
+        let usage_key = if config.generation_usage && config.level.allows(Level::INFO) {
+            let mut key = [0; 32];
+            getrandom::fill(&mut key).map_err(io::Error::other)?;
+            Some(Arc::new(key))
+        } else {
+            None
+        };
         let file = open_file(&config.log_file)?;
-        Self::worker(file, config.level, config.timeline, seed)
+        let mut sink = Self::worker(file, config.level, config.timeline, seed)?;
+        sink.usage_key = usage_key;
+        Ok(sink)
     }
     fn worker(
         mut file: impl Write + Send + 'static,
@@ -493,7 +505,11 @@ impl Sink {
             output,
             level,
             timeline,
+            usage_key: None,
         }
+    }
+    pub(super) fn usage_key(&self) -> Option<&[u8; 32]> {
+        self.usage_key.as_deref()
     }
     pub(crate) fn dispatch(&self) -> tracing::Dispatch {
         self.dispatch.clone()
@@ -603,6 +619,7 @@ mod tests {
             log_file: log.path.clone(),
             level: LogLevel::Info,
             timeline: false,
+            generation_usage: false,
             private_bodies: false,
             body_bytes: body_bytes(),
         }

@@ -330,20 +330,23 @@ async fn produce(
         capture.finish();
     }
     trace.stage(Stage::Terminal);
-    if let Err(error) = attempt.finish() {
-        trace.decode_failure(&error, attempt);
-        if let Some(source) = error.source_failure() {
-            let failure = source_failure(
-                provider,
-                source.status_hint.map_or(500, |s| s.get()),
-                source,
-                retry_after,
-                false,
-                trace,
-            );
-            return fail_classified(lane, delivery, failure, trace).await;
+    match attempt.finish() {
+        Ok(response) => trace.generation_usage(&response.semantic),
+        Err(error) => {
+            trace.decode_failure(&error, attempt);
+            if let Some(source) = error.source_failure() {
+                let failure = source_failure(
+                    provider,
+                    source.status_hint.map_or(500, |s| s.get()),
+                    source,
+                    retry_after,
+                    false,
+                    trace,
+                );
+                return fail_classified(lane, delivery, failure, trace).await;
+            }
+            return Err(ApiError::malformed());
         }
-        return Err(ApiError::malformed());
     }
     if attempt.has_terminal() {
         trace.terminal_validated();
