@@ -153,7 +153,7 @@ pub(in crate::credential) fn verify(
     validation.leeway = 0;
     // Our nbf/iat allowance is 30s, while exp has no grace. The library's single
     // leeway cannot express that distinction. Additional OIDC checks stay below.
-    // https://docs.rs/jsonwebtoken/11.1.0/jsonwebtoken/struct.Validation.html
+    // https://docs.rs/jsonwebtoken/12.0.0/jsonwebtoken/struct.Validation.html
     validation.validate_nbf = false;
     let claims = jsonwebtoken::decode::<Claims>(jwt, &key, &validation)
         .map_err(|_| Error::Protocol)?
