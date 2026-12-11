@@ -72,7 +72,7 @@
             packages = with pkgs; [
               git
               pandoc
-              python313
+              python314
             ];
           };
           default = pkgs.mkShell {
@@ -81,9 +81,9 @@
             inherit (rust) RUST_SRC_PATH LLVM_COV LLVM_PROFDATA;
             packages = with pkgs; [
               ffmpeg-headless
-              python313
+              python314
               uv
-              nodejs_24
+              nodejs_26
               git
               nixfmt
             ];
