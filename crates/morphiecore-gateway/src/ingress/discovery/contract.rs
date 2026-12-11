@@ -378,6 +378,7 @@ impl Interface {
                 ClientProtocol::Chat => "chat_completions",
                 ClientProtocol::Responses => "responses",
                 ClientProtocol::Messages => "messages",
+                ClientProtocol::Interactions => "interactions",
             },
             delivery_modes,
             request_cases,
@@ -459,6 +460,7 @@ impl Case {
             ClientProtocol::Messages => {
                 json!({"messages":[{"role":"user","content":"text"}],"max_tokens":cap})
             }
+            ClientProtocol::Interactions => json!({"input":"text"}),
         };
         value["model"] = json!(entry.public.id.as_str());
         value["stream"] = json!(stream);
@@ -483,7 +485,13 @@ impl Case {
                     ClientProtocol::Messages => {
                         json!([{"name":"lookup","description":"Look up a value","input_schema":schema,"strict":strict}])
                     }
+                    ClientProtocol::Interactions => {
+                        json!([{"type":"function","name":"lookup","description":"Look up a value","parameters":schema}])
+                    }
                 };
+                if protocol == ClientProtocol::Interactions && strict {
+                    value["generation_config"] = json!({"tool_choice":"validated"});
+                }
                 if matches!(self, Self::Parallel | Self::SerialTools) {
                     let serial = matches!(self, Self::SerialTools);
                     match protocol {
@@ -491,6 +499,7 @@ impl Case {
                             value["tool_choice"] =
                                 json!({"type":"auto","disable_parallel_tool_use":serial})
                         }
+                        ClientProtocol::Interactions => return None,
                         _ => value["parallel_tool_calls"] = json!(!serial),
                     }
                 }
@@ -502,6 +511,7 @@ impl Case {
                         ClientProtocol::Responses => json!({"type":"function","name":"lookup"}),
                         // This is intentionally one-or-more, unlike OpenAI's exactly-one choice.
                         ClientProtocol::Messages => json!({"type":"tool","name":"lookup"}),
+                        ClientProtocol::Interactions => return None,
                     };
                 }
                 if matches!(self, Self::AllowedTools) {
@@ -515,17 +525,24 @@ impl Case {
                         second["name"] = json!("inspect");
                     }
                     value["tools"].as_array_mut()?.push(second);
-                    value["tool_choice"] = if protocol == ClientProtocol::Chat {
-                        json!({"type":"allowed_tools","allowed_tools":{"mode":"required",
-                            "tools":[{"type":"function","function":{"name":"lookup"}}]}})
-                    } else {
-                        json!({"type":"allowed_tools","mode":"required",
-                            "tools":[{"type":"function","name":"lookup"}]})
-                    };
+                    match protocol {
+                        ClientProtocol::Chat => {
+                            value["tool_choice"] = json!({"type":"allowed_tools","allowed_tools":{"mode":"required",
+                                "tools":[{"type":"function","function":{"name":"lookup"}}]}});
+                        }
+                        ClientProtocol::Responses => {
+                            value["tool_choice"] = json!({"type":"allowed_tools","mode":"required",
+                                "tools":[{"type":"function","name":"lookup"}]});
+                        }
+                        ClientProtocol::Interactions => {
+                            value["generation_config"] = json!({"tool_choice":{"allowed_tools":{"mode":"any","tools":["lookup"]}}});
+                        }
+                        ClientProtocol::Messages => return None,
+                    }
                 }
                 if matches!(self, Self::OrderedTools) {
                     match protocol {
-                        ClientProtocol::Chat => return None,
+                        ClientProtocol::Chat | ClientProtocol::Interactions => return None,
                         ClientProtocol::Responses => {
                             value["input"] = json!([{"role":"user","content":"text"},
                                 {"type":"additional_tools","role":"developer","tools":[
@@ -541,7 +558,12 @@ impl Case {
             }
             Self::JsonObject | Self::JsonSchema => {
                 let format = if matches!(self, Self::JsonObject) {
-                    json!({"type":"json_object"})
+                    match protocol {
+                        ClientProtocol::Interactions => {
+                            json!({"type":"text","mime_type":"application/json"})
+                        }
+                        _ => json!({"type":"json_object"}),
+                    }
                 } else {
                     match protocol {
                         ClientProtocol::Chat => {
@@ -551,6 +573,9 @@ impl Case {
                             json!({"type":"json_schema","name":"result","schema":schema,"strict":true})
                         }
                         ClientProtocol::Messages => json!({"type":"json_schema","schema":schema}),
+                        ClientProtocol::Interactions => {
+                            json!({"type":"text","mime_type":"application/json","schema":schema})
+                        }
                     }
                 };
                 match protocol {
@@ -560,20 +585,24 @@ impl Case {
                         value["output_config"] = json!({"format":format})
                     }
                     ClientProtocol::Messages => return None,
+                    ClientProtocol::Interactions => value["response_format"] = format,
                 }
             }
-            Self::MaximumOutput => {
-                let field = match protocol {
-                    ClientProtocol::Chat => "max_completion_tokens",
-                    ClientProtocol::Responses => "max_output_tokens",
-                    ClientProtocol::Messages => "max_tokens",
-                };
-                value[field] = json!(cap);
-            }
+            Self::MaximumOutput => match protocol {
+                ClientProtocol::Chat => value["max_completion_tokens"] = json!(cap),
+                ClientProtocol::Responses => value["max_output_tokens"] = json!(cap),
+                ClientProtocol::Messages => value["max_tokens"] = json!(cap),
+                ClientProtocol::Interactions => {
+                    value["generation_config"] = json!({"max_output_tokens":cap})
+                }
+            },
             Self::Effort(level) => match protocol {
                 ClientProtocol::Chat => value["reasoning_effort"] = json!(level),
                 ClientProtocol::Responses => value["reasoning"] = json!({"effort":level}),
                 ClientProtocol::Messages => value["output_config"] = json!({"effort":level}),
+                ClientProtocol::Interactions => {
+                    value["generation_config"] = json!({"thinking_level":level})
+                }
             },
             Self::Activation(mode) => match protocol {
                 ClientProtocol::Messages => {

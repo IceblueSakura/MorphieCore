@@ -50,7 +50,7 @@ impl Preference {
             GenerationProtocol::OpenAiChat => (ClientProtocol::Chat, "chat_completions"),
             GenerationProtocol::OpenAiResponses => (ClientProtocol::Responses, "responses"),
             GenerationProtocol::AnthropicMessages => (ClientProtocol::Messages, "messages"),
-            _ => return preference,
+            GenerationProtocol::GoogleInteractions => (ClientProtocol::Interactions, "interactions"),
         };
         let key = (protocol, entry.public.id.as_str().into());
         let Some(native) = entries.get(&key) else {

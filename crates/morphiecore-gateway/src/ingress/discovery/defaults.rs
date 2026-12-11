@@ -27,6 +27,7 @@ pub(crate) fn request(
         ClientProtocol::Chat => "chat",
         ClientProtocol::Responses => "responses",
         ClientProtocol::Messages => "messages",
+        ClientProtocol::Interactions => "interactions",
     };
     let source = if protocol == ClientProtocol::Messages && model == "claude-haiku-5-5" {
         &corpus()["resolved_models"]["opencode_go_haiku"]["requests"]

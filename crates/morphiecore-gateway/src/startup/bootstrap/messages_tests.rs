@@ -40,8 +40,8 @@ fn native_response_binding_activates_only_when_listed() {
         &credentials,
     )
     .unwrap();
-    // Chat, Responses and Messages clients.
-    assert_eq!(boot.gateway.state.entries.len(), 3);
+    // Chat, Responses, Messages and Interactions clients.
+    assert_eq!(boot.gateway.state.entries.len(), 4);
     for protocol in [GenerationApi::Chat, GenerationApi::Responses] {
         let entry = &boot.gateway.state.entries[&(
             crate::protocol::ClientProtocol::from(protocol),

@@ -149,6 +149,35 @@ impl ImageCase {
                     ]}])
                 };
             }
+            ClientProtocol::Interactions => {
+                if self.auto {
+                    return None;
+                }
+                let image = if self.inline {
+                    json!({"type":"image","data":data,"mime_type":self.mime})
+                } else {
+                    json!({"type":"image","uri":url,"mime_type":self.mime})
+                };
+                if self.tool_result {
+                    value["tools"] = json!([{
+                        "type":"function",
+                        "name":"inspect",
+                        "description":"Inspect image"
+                    }]);
+                    value["input"] = json!([
+                        {"role":"user","content":"Inspect the tool image."},
+                        {"role":"model","content":[{"type":"function_call","id":"image_call","name":"inspect","arguments":{}}]},
+                        {"role":"user","content":[{"type":"function_result","call_id":"image_call","name":"inspect","result":[image]}]}
+                    ]);
+                } else {
+                    value["input"] = json!([
+                        {"role":"user","content":[
+                            {"type":"text","text":"Describe this image."},
+                            image
+                        ]}
+                    ]);
+                }
+            }
         }
         Some(())
     }

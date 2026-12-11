@@ -133,10 +133,10 @@ async fn models_list_and_retrieve_use_the_same_standard_public_object() {
                 .any(|case| case["feature"] == "response.delivery.usage"
                     && case["rules"] == json!(["generation.complete-delivery-usage.v1"]))
         );
-        let expected = if entry["protocol"] == "chat_completions" {
-            "chat.omit-reported-settings.v1"
-        } else {
-            "messages.omit-incidental-settings.v1"
+        let expected = match entry["protocol"].as_str().unwrap() {
+            "chat_completions" => "chat.omit-reported-settings.v1",
+            "interactions" => "interactions.omit-incidental-settings.v1",
+            _ => "messages.omit-incidental-settings.v1",
         };
         assert!(
             delivery
@@ -200,7 +200,7 @@ async fn activated_protocols_are_deduplicated_and_images_share_the_directory() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(image, list["data"][0]);
     let (_, capabilities) = request(&gate, "GET", "/v1/morphiecore/capabilities").await;
-    assert_eq!(capabilities["data"].as_array().unwrap().len(), 3);
+    assert_eq!(capabilities["data"].as_array().unwrap().len(), 4);
     assert!(
         capabilities["data"]
             .as_array()
@@ -533,6 +533,7 @@ fn complete_capability_catalog_fits_the_publication_budget_without_truncation() 
             ClientProtocol::Chat => "chat_completions",
             ClientProtocol::Responses => "responses",
             ClientProtocol::Messages => "messages",
+            ClientProtocol::Interactions => "interactions",
         };
         assert!(
             published.iter().any(

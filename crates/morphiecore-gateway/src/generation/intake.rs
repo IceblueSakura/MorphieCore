@@ -114,6 +114,8 @@ async fn deliver_failure(
     }
     let body = if delivery.is_messages() {
         failure.messages_error().1
+    } else if delivery.is_interactions() {
+        failure.interactions_error().1
     } else {
         failure.body()
     };

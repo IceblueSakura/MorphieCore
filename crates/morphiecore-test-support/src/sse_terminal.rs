@@ -20,7 +20,12 @@ pub fn error_terminated(wire: &[u8]) -> bool {
         .count();
     assert!(errors <= 1, "duplicate error frames: {wire}");
     if errors == 1 {
-        for success in ["[DONE]", "response.completed", "message_stop"] {
+        for success in [
+            "[DONE]",
+            "response.completed",
+            "message_stop",
+            "interaction.completed",
+        ] {
             assert!(
                 !wire.contains(success),
                 "error and success terminals: {wire}"

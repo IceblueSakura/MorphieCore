@@ -259,11 +259,19 @@ impl<'a> Entry<'a> {
                     case.rules
                         .push(Rule::OMIT_RESPONSES_COMPLETION_CAUSE.name());
                 }
+                (false, ClientProtocol::Interactions) => {
+                    case.rules.push(
+                        crate::protocol::google::interactions::client::projection::OMIT_INTERACTIONS_COMPLETION_CAUSE_RULE,
+                    );
+                }
                 _ => {}
             }
             delivery.push(case);
         }
-        let mut history = if protocol == ClientProtocol::Responses {
+        let mut history = if matches!(
+            protocol,
+            ClientProtocol::Responses | ClientProtocol::Interactions
+        ) {
             vec![Case::new(
                 "generation.delivered_projection",
                 "experimental_stored_response",
@@ -295,6 +303,7 @@ impl<'a> Entry<'a> {
                 ClientProtocol::Chat => "chat_completions",
                 ClientProtocol::Responses => "responses",
                 ClientProtocol::Messages => "messages",
+                ClientProtocol::Interactions => "interactions",
             },
             delivery_modes: contract.delivery_modes().to_vec(),
             agent_defaults: Some(contract.defaults()),

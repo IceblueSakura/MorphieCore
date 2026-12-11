@@ -428,6 +428,50 @@ impl ApiError {
             json!({"type":"error","error":{"type":kind,"message":message}}),
         )
     }
+    /// Google Interactions error envelope: `{"error":{"code":...,"message":...}}`.
+    pub fn into_interactions_response(self) -> Response {
+        let (status, body) = self.interactions_error();
+        let mut response = (status, Json(body)).into_response();
+        if status == StatusCode::UNAUTHORIZED {
+            response.headers_mut().insert(
+                "www-authenticate",
+                axum::http::HeaderValue::from_static("Bearer"),
+            );
+        }
+        if let Some(seconds) = self.retry_after {
+            response
+                .headers_mut()
+                .insert("retry-after", axum::http::HeaderValue::from(seconds));
+        }
+        response.headers_mut().insert(
+            "cache-control",
+            axum::http::HeaderValue::from_static("no-store"),
+        );
+        response.extensions_mut().insert(self);
+        response
+    }
+    pub fn interactions_error(&self) -> (StatusCode, serde_json::Value) {
+        let message = match self.kind {
+            ErrorKind::ContextOverflow => {
+                "The input exceeds the context window of this model.".into()
+            }
+            ErrorKind::Quota => "Insufficient quota to complete the request.".into(),
+            ErrorKind::RateLimit => "Rate limit exceeded. Please retry later.".into(),
+            ErrorKind::Overloaded => "The service is temporarily overloaded. Please retry later.".into(),
+            ErrorKind::ModelNotFound => {
+                "The requested model does not exist or is not available for this endpoint.".into()
+            }
+            ErrorKind::Unauthorized => "Invalid or missing authentication credentials.".into(),
+            ErrorKind::StatefulApiDisabled => {
+                "Stateful APIs are experimental and disabled. Submit complete history with store:false and no previous_interaction_id, background:true, or continuation_token.".into()
+            }
+            _ => format!("The request could not be completed ({}).", self.code()),
+        };
+        (
+            self.status,
+            json!({"error":{"code":self.code(),"message":message}}),
+        )
+    }
 }
 impl ApiError {
     pub fn into_system_one_response(self) -> Response {
@@ -611,5 +655,37 @@ fn messages_errors_use_documented_timeout_and_size_types() {
         let (rendered, body) = error.messages_error();
         assert_eq!(rendered.as_u16(), status);
         assert_eq!(body["error"]["type"], kind);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn interactions_errors_preserve_status_and_google_error_envelope() {
+    use crate::protocol::failure::SourceFailureKind;
+    for (error, status, code) in [
+        (ApiError::stateful_disabled(), 400, "stateful_api_disabled"),
+        (
+            ApiError::new(StatusCode::UNAUTHORIZED, ErrorKind::Unauthorized),
+            401,
+            "unauthorized",
+        ),
+        (
+            ApiError::new(StatusCode::NOT_FOUND, ErrorKind::ModelNotFound),
+            404,
+            "model_not_found",
+        ),
+        (
+            ApiError::classified(429, SourceFailureKind::RateLimit, Some(5)),
+            429,
+            "rate_limit_exceeded",
+        ),
+        (ApiError::timeout(), 504, "upstream_timeout"),
+        (ApiError::upstream(), 502, "upstream_error"),
+    ] {
+        let (rendered, body) = error.interactions_error();
+        assert_eq!(rendered.as_u16(), status);
+        assert_eq!(body["error"]["code"], code);
+        assert!(body["error"]["message"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(body.get("type").is_none());
     }
 }

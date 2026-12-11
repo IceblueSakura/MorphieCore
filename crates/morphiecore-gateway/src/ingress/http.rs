@@ -31,6 +31,9 @@ macro_rules! public_routes {
             "/v1/responses/{response_id}" => get(reject_stateful), delete(reject_stateful);
             "/v1/responses/{response_id}/input_items" => get(reject_stateful);
             "/v1/messages" => post(messages);
+            "/v1beta/interactions" => post(interactions);
+            "/v1beta/interactions/{id}" => get(reject_interactions_stateful), delete(reject_interactions_stateful);
+            "/v1beta/interactions/{id}/cancel" => post(reject_interactions_stateful);
             "/v1/decisions" => post(crate::tasks::decisions::openai);
             "/typesafe/v1/systemone" => post(crate::tasks::decisions::system_one);
             "/v1/embeddings" => post(crate::tasks::embeddings::handle);
@@ -238,6 +241,8 @@ pub(crate) async fn serve_connections(
 fn ingress_error(path: &str, error: ApiError) -> Response {
     if path == "/v1/messages" || path.starts_with("/v1/messages/") {
         error.into_messages_response()
+    } else if path == "/v1beta/interactions" || path.starts_with("/v1beta/interactions/") {
+        error.into_interactions_response()
     } else if path.starts_with("/typesafe/v1/") {
         error.into_system_one_response()
     } else {
@@ -247,6 +252,10 @@ fn ingress_error(path: &str, error: ApiError) -> Response {
 /// Keep experimental resource handlers unreachable after ingress authentication.
 async fn reject_stateful() -> Response {
     ApiError::stateful_disabled().into_response()
+}
+/// Reject experimental stateful Interactions resources after ingress authentication.
+async fn reject_interactions_stateful() -> Response {
+    ApiError::stateful_disabled().into_interactions_response()
 }
 pub(crate) async fn authenticate(
     State(state): State<Arc<Runtime>>,
@@ -362,6 +371,12 @@ async fn messages(State(state): State<Arc<Runtime>>, request: Request) -> Respon
         .await
         .unwrap_or_else(ApiError::into_messages_response)
 }
+/// Google Interactions clients (`google-genai`); errors use Google's Interactions envelope.
+async fn interactions(State(state): State<Arc<Runtime>>, request: Request) -> Response {
+    handle(state, ClientProtocol::Interactions, request)
+        .await
+        .unwrap_or_else(ApiError::into_interactions_response)
+}
 /// A request admitted before any upstream I/O.
 struct Admitted {
     permit: tokio::sync::OwnedSemaphorePermit,
@@ -394,6 +409,9 @@ async fn admit(
     .await?;
     let (entry, request) = match protocol {
         ClientProtocol::Responses => admission::prepare_responses(state, &bytes, &trace.report)?,
+        ClientProtocol::Interactions => {
+            admission::prepare_interactions(state, &bytes, &trace.report)?
+        }
         protocol => admission::prepare(state, protocol, &bytes, &trace.report)?,
     };
     Ok(Admitted {

@@ -26,6 +26,9 @@ pub(super) fn operation(path: &str) -> &'static str {
         "/v1/chat/completions" => "chat",
         "/v1/responses" => "responses",
         "/v1/messages" => "messages",
+        path if path == "/v1beta/interactions" || path.starts_with("/v1beta/interactions/") => {
+            "interactions"
+        }
         "/v1/embeddings" => "embeddings",
         "/v1/images/generations" | "/v1/images/edits" => "images",
         "/v1/audio/speech" => "speech",
@@ -374,6 +377,7 @@ impl Trace {
             crate::protocol::ClientProtocol::Chat => "chat",
             crate::protocol::ClientProtocol::Responses => "responses",
             crate::protocol::ClientProtocol::Messages => "messages",
+            crate::protocol::ClientProtocol::Interactions => "interactions",
         };
         self.operation_span
             .record("morphiecore.operation", self.request.operation);

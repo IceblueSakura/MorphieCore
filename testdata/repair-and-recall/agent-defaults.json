@@ -652,6 +652,64 @@
           "display": "summarized"
         }
       }
+    },
+    "interactions": {
+      "text": {
+        "model": "synthetic-model",
+        "input": "Repair configuration; preserve naïve 🧪 and exact IDs.",
+        "system_instruction": "Repair the synthetic configuration.",
+        "stream": true,
+        "store": false,
+        "generation_config": {
+          "max_output_tokens": 8192
+        }
+      },
+      "tools": {
+        "model": "synthetic-model",
+        "input": "Repair configuration; preserve naïve 🧪 and exact IDs.",
+        "system_instruction": "Repair the synthetic configuration.",
+        "stream": true,
+        "store": false,
+        "generation_config": {
+          "max_output_tokens": 8192
+        },
+        "tools": [
+          {
+            "type": "function",
+            "name": "read",
+            "description": "Inspect or repair a synthetic configuration.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "offset": {
+                  "type": "integer"
+                },
+                "limit": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "path"
+              ]
+            }
+          }
+        ]
+      },
+      "reasoning": {
+        "model": "synthetic-model",
+        "input": "Repair configuration; preserve naïve 🧪 and exact IDs.",
+        "system_instruction": "Repair the synthetic configuration.",
+        "stream": true,
+        "store": false,
+        "generation_config": {
+          "max_output_tokens": 8192,
+          "thinking_level": "medium",
+          "thinking_summaries": "auto"
+        }
+      }
     }
   },
   "raw_messages_headers": {

@@ -81,20 +81,26 @@ impl Auth {
             keys,
         })
     }
-    /// Exactly one credential: `Authorization: Bearer`, or `x-api-key` as Anthropic
-    /// clients (Claude Code with `ANTHROPIC_API_KEY`) send it.
+    /// Exactly one credential: `Authorization: Bearer`, `x-api-key` (Anthropic), or
+    /// `x-goog-api-key` (Google Interactions).
     pub fn authenticate(&self, headers: &HeaderMap) -> Option<AuthenticatedAgent> {
         let mut bearer = headers.get_all(AUTHORIZATION).iter();
-        let mut key = headers.get_all("x-api-key").iter();
-        let secret = match (bearer.next(), bearer.next(), key.next(), key.next()) {
-            (Some(value), None, None, None) => {
+        let mut anthropic_key = headers.get_all("x-api-key").iter();
+        let mut google_key = headers.get_all("x-goog-api-key").iter();
+        let secret = match (
+            (bearer.next(), bearer.next()),
+            (anthropic_key.next(), anthropic_key.next()),
+            (google_key.next(), google_key.next()),
+        ) {
+            ((Some(value), None), (None, None), (None, None)) => {
                 let bytes = value.as_bytes();
                 if bytes.len() < 8 || !bytes[..7].eq_ignore_ascii_case(b"Bearer ") {
                     return None;
                 }
                 &bytes[7..]
             }
-            (None, None, Some(value), None) => value.as_bytes(),
+            ((None, None), (Some(value), None), (None, None))
+            | ((None, None), (None, None), (Some(value), None)) => value.as_bytes(),
             _ => return None,
         };
         if secret.len() > 4096 {
@@ -224,6 +230,33 @@ mod tests {
         h.insert(
             AUTHORIZATION,
             "Bearer synthetic-client-identity-00000001".parse().unwrap(),
+        );
+        assert!(auth.authenticate(&h).is_none());
+        h.clear();
+        h.insert(
+            "x-goog-api-key",
+            "synthetic-client-identity-00000001".parse().unwrap(),
+        );
+        assert_eq!(auth.authenticate(&h).unwrap().agent_id.as_ref(), "agent");
+        h.append(
+            "x-goog-api-key",
+            "synthetic-client-identity-00000001".parse().unwrap(),
+        );
+        assert!(auth.authenticate(&h).is_none());
+        h.remove("x-goog-api-key");
+        h.insert(
+            "x-goog-api-key",
+            "synthetic-client-identity-00000001".parse().unwrap(),
+        );
+        h.insert(
+            AUTHORIZATION,
+            "Bearer synthetic-client-identity-00000001".parse().unwrap(),
+        );
+        assert!(auth.authenticate(&h).is_none());
+        h.remove(AUTHORIZATION);
+        h.insert(
+            "x-api-key",
+            "synthetic-client-identity-00000001".parse().unwrap(),
         );
         assert!(auth.authenticate(&h).is_none());
     }

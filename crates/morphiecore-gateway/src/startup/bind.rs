@@ -220,6 +220,7 @@ fn bind_generation(
 fn client_adapter(protocol: ClientProtocol) -> ClientAdapter {
     let profile = match protocol {
         ClientProtocol::Messages => return ClientAdapter::Messages,
+        ClientProtocol::Interactions => return ClientAdapter::Interactions,
         ClientProtocol::Chat => GenerationApi::Chat,
         ClientProtocol::Responses => GenerationApi::Responses,
     };

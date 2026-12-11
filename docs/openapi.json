@@ -6,7 +6,7 @@
     "description": "HTTP API summary for the local gateway, not full vendor API conformance. Generation uses a typed IR, stateless upstream history and bounded pre-publication failover. Downstream required fields prefer reported values, then justified inference and text-only estimates; usage may be approximate, not billing truth. Upstream and downstream stateful APIs are experimental and disabled until explicit user activation. Responses defaults to stateless; store:true, nonnull previous_response_id and stored-resource operations reject. Known fields are strict; unknown generation fields are ignored, not forwarded. Standalone tasks require explicit activation, including native OpenAI and TypeSafe Decisions. Codecs define exact admission; docs/usage/index.md explains setup."
   },
   "servers": [{"url": "http://127.0.0.1:8080"}],
-  "security": [{"bearerAuth": []}, {"apiKeyAuth": []}],
+  "security": [{"bearerAuth": []}, {"apiKeyAuth": []}, {"googApiKeyAuth": []}],
   "paths": {
     "/v1/morphiecore/models": {
       "get": {
@@ -667,6 +667,72 @@
           "405": {"$ref": "#/components/responses/Error"}
         }
       }
+    },
+    "/v1beta/interactions": {
+      "post": {
+        "operationId": "createInteraction",
+        "parameters": [
+          {"$ref": "#/components/parameters/ConversationId"}
+        ],
+        "summary": "Generate with Google Interactions",
+        "description": "Stateless Google Interactions over configured candidates. Omitted/null/false store is stateless; store:true, background:true, nonnull previous_interaction_id or nonnull continuation_token returns 400 stateful_api_disabled before dispatch. Hosted tools, managed agents, safety_settings, and non-text media modalities reject pre-dispatch. Errors use Google Interactions error envelopes.",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/InteractionsRequest"}}}
+        },
+        "responses": {
+          "200": {"$ref": "#/components/responses/InteractionsGeneration"},
+          "400": {"$ref": "#/components/responses/InteractionsError"},
+          "401": {"$ref": "#/components/responses/InteractionsError"},
+          "402": {"$ref": "#/components/responses/InteractionsError"},
+          "404": {"$ref": "#/components/responses/InteractionsError"},
+          "405": {"$ref": "#/components/responses/InteractionsError"},
+          "408": {"$ref": "#/components/responses/InteractionsError"},
+          "413": {"$ref": "#/components/responses/InteractionsError"},
+          "415": {"$ref": "#/components/responses/InteractionsError"},
+          "429": {"$ref": "#/components/responses/InteractionsError"},
+          "500": {"$ref": "#/components/responses/InteractionsError"},
+          "502": {"$ref": "#/components/responses/InteractionsError"},
+          "503": {"$ref": "#/components/responses/InteractionsError"},
+          "504": {"$ref": "#/components/responses/InteractionsError"}
+        }
+      }
+    },
+    "/v1beta/interactions/{id}": {
+      "parameters": [{"$ref": "#/components/parameters/InteractionId"}],
+      "get": {
+        "operationId": "getInteraction",
+        "summary": "Experimental stored-interaction retrieval is disabled",
+        "description": "Authentication runs first. Authenticated requests return 400 stateful_api_disabled without history access or upstream dispatch.",
+        "responses": {
+          "400": {"$ref": "#/components/responses/InteractionsError"},
+          "401": {"$ref": "#/components/responses/InteractionsError"},
+          "405": {"$ref": "#/components/responses/InteractionsError"}
+        }
+      },
+      "delete": {
+        "operationId": "deleteInteraction",
+        "summary": "Experimental stored-interaction deletion is disabled",
+        "description": "Authentication runs first. Authenticated requests return 400 stateful_api_disabled without history mutation or upstream dispatch.",
+        "responses": {
+          "400": {"$ref": "#/components/responses/InteractionsError"},
+          "401": {"$ref": "#/components/responses/InteractionsError"},
+          "405": {"$ref": "#/components/responses/InteractionsError"}
+        }
+      }
+    },
+    "/v1beta/interactions/{id}/cancel": {
+      "parameters": [{"$ref": "#/components/parameters/InteractionId"}],
+      "post": {
+        "operationId": "cancelInteraction",
+        "summary": "Experimental background-interaction cancellation is disabled",
+        "description": "Authentication runs first. Authenticated requests return 400 stateful_api_disabled without history access or upstream dispatch.",
+        "responses": {
+          "400": {"$ref": "#/components/responses/InteractionsError"},
+          "401": {"$ref": "#/components/responses/InteractionsError"},
+          "405": {"$ref": "#/components/responses/InteractionsError"}
+        }
+      }
     }
   },
   "components": {
@@ -686,6 +752,11 @@
         "schema": {"type": "string", "minLength": 1},
         "description": "Gateway-issued ID of a stored response. Not an upstream reference or conversation-affinity key."
       },
+      "InteractionId": {
+        "in": "path", "name": "id", "required": true,
+        "schema": {"type": "string", "minLength": 1},
+        "description": "Gateway-issued ID of an interaction. Stateful interaction routes are disabled and reject after authentication."
+      },
       "ConversationId": {
         "in": "header", "name": "X-MorphieCore-Conversation-Id", "required": false,
         "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[\\u0021-\\u002b\\u002d-\\u007e]+$"},
@@ -693,8 +764,9 @@
       }
     },
     "securitySchemes": {
-      "bearerAuth": {"type": "http", "scheme": "bearer", "description": "Configured ingress token. Use exactly one Bearer header or one x-api-key header, never both."},
-      "apiKeyAuth": {"type": "apiKey", "in": "header", "name": "x-api-key", "description": "The same ingress token, not an upstream key. Duplicates and simultaneous Bearer auth are rejected."}
+      "bearerAuth": {"type": "http", "scheme": "bearer", "description": "Configured ingress token. Use exactly one Bearer header, one x-api-key header, or one x-goog-api-key header, never more than one."},
+      "apiKeyAuth": {"type": "apiKey", "in": "header", "name": "x-api-key", "description": "The same ingress token, not an upstream key. Duplicates and simultaneous alternate credentials are rejected."},
+      "googApiKeyAuth": {"type": "apiKey", "in": "header", "name": "x-goog-api-key", "description": "The same ingress token sent by google-genai clients, not an upstream key. Duplicates and simultaneous alternate credentials are rejected."}
     },
     "schemas": {
       "GatewayFileId": {"type": "string", "pattern": "^file-mc_[0-9a-f]{32}$"},
@@ -979,7 +1051,7 @@
           "interfaces": {
             "type": "array",
             "minItems": 1,
-            "maxItems": 3,
+            "maxItems": 4,
             "items": {
               "$ref": "#/components/schemas/TextGenerationInterface"
             }
@@ -1003,7 +1075,8 @@
             "enum": [
               "chat_completions",
               "responses",
-              "messages"
+              "messages",
+              "interactions"
             ]
           },
           "delivery_modes": {
@@ -1517,7 +1590,7 @@
         "required": ["state", "protocol", "basis", "uniform"],
         "properties": {
           "state": {"enum": ["assessed", "not_assessed"]},
-          "protocol": {"enum": ["chat_completions", "responses", "messages", null]},
+          "protocol": {"enum": ["chat_completions", "responses", "messages", "interactions", null]},
           "basis": {"const": "primary_candidate_native_protocol_and_agent_default_preflight"},
           "uniform": {"type": ["boolean", "null"]}
         },
@@ -1560,7 +1633,7 @@
           "unlisted": {"const": "not_assessed"},
           "provider_effectiveness": {"const": "not_asserted"},
           "full_loop": {"const": "not_asserted"},
-          "data": {"type": "array", "maxItems": 192, "items": {"$ref": "#/components/schemas/CapabilityEntry"}}
+          "data": {"type": "array", "maxItems": 256, "items": {"$ref": "#/components/schemas/CapabilityEntry"}}
         }
       },
       "CapabilityEntry": {
@@ -1568,7 +1641,7 @@
         "required": ["model", "protocol", "delivery_modes", "request", "delivery", "history"],
         "properties": {
           "model": {"$ref": "#/components/schemas/PublicModelLabel"},
-          "protocol": {"enum": ["chat_completions", "responses", "messages", "embeddings"]},
+          "protocol": {"enum": ["chat_completions", "responses", "messages", "interactions", "embeddings"]},
           "delivery_modes": {"enum": [["json", "sse"], ["json"]]},
           "agent_defaults": {"$ref": "#/components/schemas/AgentDefaultRequests"},
           "embedding": {"$ref": "#/components/schemas/EmbeddingCapability"},
@@ -2234,6 +2307,82 @@
           }
         }
       },
+      "InteractionsRequest": {
+        "type": "object",
+        "required": ["model", "input"],
+        "additionalProperties": true,
+        "properties": {
+          "model": {"$ref": "#/components/schemas/PublicModelLabel"},
+          "input": {"type": ["string", "object", "array"]},
+          "system_instruction": {"type": ["string", "null"]},
+          "tools": {
+            "type": ["array", "null"],
+            "maxItems": 128,
+            "items": {
+              "type": "object",
+              "required": ["type", "name"],
+              "properties": {
+                "type": {"const": "function"},
+                "name": {"type": "string", "minLength": 1},
+                "description": {"type": ["string", "null"]},
+                "parameters": {"type": ["object", "null"]}
+              }
+            }
+          },
+          "generation_config": {
+            "type": ["object", "null"],
+            "properties": {
+              "temperature": {"type": ["number", "null"], "minimum": 0, "maximum": 2},
+              "top_p": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+              "seed": {"type": ["integer", "null"]},
+              "max_output_tokens": {"type": ["integer", "null"], "minimum": 1},
+              "stop_sequences": {"type": ["array", "null"], "items": {"type": "string"}},
+              "thinking_level": {"enum": ["minimal", "low", "medium", "high", "xhigh", null]},
+              "thinking_summaries": {"enum": ["auto", "none", null]},
+              "tool_choice": {"type": ["string", "object", "null"]}
+            }
+          },
+          "response_format": {"type": ["object", "array", "null"]},
+          "response_mime_type": {"enum": ["text/plain", "application/json", null]},
+          "response_modalities": {
+            "type": ["array", "null"],
+            "minItems": 1,
+            "maxItems": 1,
+            "items": {"const": "text"}
+          },
+          "stream": {"type": ["boolean", "null"], "default": false},
+          "store": {"enum": [false, null]},
+          "previous_interaction_id": {"type": "null"},
+          "background": {"enum": [false, null]},
+          "continuation_token": {"type": "null"},
+          "service_tier": {"enum": ["standard", "flex", "priority", null]},
+          "labels": {"type": ["object", "null"], "additionalProperties": {"type": "string"}},
+          "agent": {"type": "null"},
+          "agent_config": {"type": "null"},
+          "max_total_tokens": {"type": "null"},
+          "environment": {"type": "null"},
+          "webhook_config": {"type": "null"},
+          "cached_content": {"type": "null"},
+          "safety_settings": {"type": ["array", "null"], "maxItems": 0}
+        },
+        "description": "Stateless Google Interactions create request. Accepts text, multimodal parts (image, audio, video, document), function tools/calls/results, and thought items with summary or MorphieCore-sealed signature. Hosted tools, managed agents, non-empty safety_settings, and stateful continuation fields reject pre-dispatch."
+      },
+      "InteractionsError": {
+        "type": "object",
+        "required": ["error"],
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": ["code", "message"],
+            "additionalProperties": false,
+            "properties": {
+              "code": {"type": "string"},
+              "message": {"type": "string"}
+            }
+          }
+        }
+      },
       "ChatRequest": {
         "type": "object", "required": ["model", "messages"],
         "properties": {
@@ -2375,6 +2524,22 @@
         "description": "Sanitized Messages error, including /v1/messages authentication and router errors (401 includes WWW-Authenticate: Bearer). Exhausted quota maps to 402; upstream overload maps to 529. All legal remaining targets cooling returns 429 rate_limit_error for rate/quota-only blocks and 503 upstream_unavailable otherwise.",
         "headers": {"Retry-After": {"description": "Optional bounded upstream or local recovery delay in seconds; not a guarantee of recovery.", "schema": {"type": "integer", "minimum": 0, "maximum": 86400}}},
         "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MessagesError"}}}
+      },
+      "InteractionsGeneration": {
+        "description": "Google Interactions JSON or sequential SSE (interaction.created, step.start/delta/stop, interaction.completed) under the public model label. Completion waits for validated EOF; late failures emit an Interactions SSE error event without fabricating a completed terminal.",
+        "headers": {
+          "Cache-Control": {"schema": {"type": "string", "const": "no-store"}},
+          "X-Content-Type-Options": {"schema": {"type": "string", "const": "nosniff"}},
+          "X-Accel-Buffering": {"description": "Sent on text/event-stream responses to disable proxy buffering.", "schema": {"type": "string", "const": "no"}},
+          "X-MorphieCore-Adaptation": {"$ref": "#/components/headers/PossibleAdaptation"},
+          "Link": {"$ref": "#/components/headers/CapabilityLink"}
+        },
+        "content": {"application/json": {"schema": {"type": "object"}}, "text/event-stream": {"schema": {"type": "string"}}}
+      },
+      "InteractionsError": {
+        "description": "Sanitized Google Interactions error, including /v1beta/interactions authentication, stateful_api_disabled, and router errors (401 includes WWW-Authenticate: Bearer).",
+        "headers": {"Retry-After": {"description": "Optional bounded upstream or local recovery delay in seconds; not a guarantee of recovery.", "schema": {"type": "integer", "minimum": 0, "maximum": 86400}}},
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/InteractionsError"}}}
       },
       "Generation": {
         "description": "JSON or incremental SSE under the public model label. Codecs define typed output and named losses. HTTP 200 is not semantic success: classified errors may use failure frames, and late failures may abort the body. No fabricated successful terminal.",

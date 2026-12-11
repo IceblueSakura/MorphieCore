@@ -1120,6 +1120,7 @@ async fn post_publication_failures_end_with_one_protocol_error_frame() {
         ClientProtocol::Chat,
         ClientProtocol::Responses,
         ClientProtocol::Messages,
+        ClientProtocol::Interactions,
     ] {
         for case in ["reset", "malformed", "limit", "deadline"] {
             let mut gate = gateway(Limits::default());
@@ -1156,6 +1157,14 @@ async fn post_publication_failures_end_with_one_protocol_error_frame() {
                     serde_json::json!({"model":"fixture-model","stream":true,"max_tokens":32,
                         "messages":[{"role":"user","content":"hello"}]}),
                 ),
+                ClientProtocol::Interactions => {
+                    let mut entry = lookup(ClientProtocol::Chat).as_ref().clone();
+                    entry.client = crate::adapter::ClientAdapter::Interactions;
+                    (
+                        Arc::new(entry),
+                        serde_json::json!({"model":"fixture-model","stream":true,"input":"hello"}),
+                    )
+                }
             };
             let mut request = entry
                 .client

@@ -211,6 +211,9 @@ class OpenApiSchemaTests(unittest.TestCase):
                 "model": "synthetic", "max_tokens": 64,
                 "messages": [{"role": "user", "content": "hello"}],
             }),
+            ("/v1beta/interactions", "InteractionsRequest", {
+                "model": "synthetic", "input": "hello",
+            }),
         ):
             validator(schema).validate(body)
             self.assertIn({"$ref": "#/components/parameters/ConversationId"},
@@ -405,11 +408,17 @@ class ModelsSchemaTests(unittest.TestCase):
 
 
     def test_paths_auth_and_deletion_denial_match_public_contract(self):
-        self.assertEqual(DOCUMENT["security"], [{"bearerAuth": []}, {"apiKeyAuth": []}])
+        self.assertEqual(
+            DOCUMENT["security"],
+            [{"bearerAuth": []}, {"apiKeyAuth": []}, {"googApiKeyAuth": []}],
+        )
         schemes = DOCUMENT["components"]["securitySchemes"]
         self.assertEqual(schemes["apiKeyAuth"]["type"], "apiKey")
         self.assertEqual(schemes["apiKeyAuth"]["in"], "header")
         self.assertEqual(schemes["apiKeyAuth"]["name"], "x-api-key")
+        self.assertEqual(schemes["googApiKeyAuth"]["type"], "apiKey")
+        self.assertEqual(schemes["googApiKeyAuth"]["in"], "header")
+        self.assertEqual(schemes["googApiKeyAuth"]["name"], "x-goog-api-key")
         paths = DOCUMENT["paths"]
         self.assertEqual(paths["/v1/models"]["get"]["responses"]["200"]["content"]
                          ["application/json"]["schema"]["$ref"], "#/components/schemas/ModelList")
@@ -443,7 +452,7 @@ class ModelsSchemaTests(unittest.TestCase):
         validator("CapabilitySnapshot").validate(snapshot)
         validator("CapabilitySnapshot").validate({**snapshot, "data": []})
         for changed in ({"full_loop": "supported"}, {"provider_effectiveness": "supported"},
-                        {"data": [entry] * 193}, {"credential": "synthetic"}):
+                        {"data": [entry] * 257}, {"credential": "synthetic"}):
             self.assertFalse(validator("CapabilitySnapshot").is_valid({**snapshot, **changed}))
         check = validator("CapabilityCase")
         for changed in ({"rules": []}, {"treatment": "faithful"},
@@ -452,7 +461,7 @@ class ModelsSchemaTests(unittest.TestCase):
         missing = {k: v for k, v in case.items() if k != "rules"}
         self.assertFalse(check.is_valid(missing))
         check.validate({**missing, "treatment": "rejected"})
-        for response in ("Generation", "MessagesGeneration"):
+        for response in ("Generation", "MessagesGeneration", "InteractionsGeneration"):
             self.assertEqual(DOCUMENT["components"]["responses"][response]["headers"]
                              ["X-MorphieCore-Adaptation"]["$ref"],
                              "#/components/headers/PossibleAdaptation")
@@ -599,6 +608,36 @@ class TranscriptionSchemaTests(unittest.TestCase):
             {"text": "Hi.", "_openbridge": {}},
         ):
             self.assertFalse(check.is_valid(value))
+
+
+class InteractionsSchemaTests(unittest.TestCase):
+    def test_stateless_constraints_error_envelope_and_enums(self):
+        request = validator("InteractionsRequest")
+        base = {"model": "synthetic", "input": "hello"}
+        request.validate(base)
+        request.validate({**base, "store": False, "background": False, "service_tier": "standard",
+                          "generation_config": {"thinking_level": "medium", "thinking_summaries": "auto"},
+                          "response_modalities": ["text"]})
+        for invalid in (
+            {"store": True},
+            {"previous_interaction_id": "int_123"},
+            {"background": True},
+            {"continuation_token": "tok"},
+            {"agent": "deep-research"},
+            {"webhook_config": {"uris": ["https://example.invalid"]}},
+            {"safety_settings": [{"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_LOW_AND_ABOVE"}]},
+            {"tools": [{"type": "google_search"}]},
+            {"response_modalities": ["image"]},
+        ):
+            with self.subTest(invalid=invalid):
+                self.assertFalse(request.is_valid({**base, **invalid}))
+        err = validator("InteractionsError")
+        err.validate({"error": {"code": "stateful_api_disabled", "message": "disabled"}})
+        self.assertFalse(err.is_valid({"type": "error", "error": {"code": "x", "message": "y"}}))
+        self.assertIn("googApiKeyAuth", DOCUMENT["components"]["securitySchemes"])
+        self.assertIn("interactions", SCHEMAS["PreferredTextInterface"]["properties"]["protocol"]["enum"])
+        self.assertIn("interactions", SCHEMAS["CapabilityEntry"]["properties"]["protocol"]["enum"])
+        self.assertIn("interactions", SCHEMAS["TextGenerationInterface"]["properties"]["protocol"]["enum"])
 
 
 if __name__ == "__main__":
