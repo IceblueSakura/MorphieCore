@@ -37,6 +37,7 @@ def main():
         "mimo-v2.6-flash": ["opencode-go-mimo-flash-chat"],
         "mimo-v2.6-pro": ["opencode-go-mimo-pro-chat", "xiaomi-responses"],
         "gpt-6.2-sol": ["openai-sol-responses"],
+        "gpt-6.3-astra": ["openai-astra-responses"],
         "gpt-6-luna": ["openai-luna-responses"],
         "minicpm5-15b-a2.5b": ["modelbest-minicpm5-15b-a2.5b-chat"],
         "MiniCPM-V-4.7-1B": ["modelbest-minicpm-v-4.7-1b-chat"],
@@ -113,6 +114,8 @@ def main():
                                "input": ["text", "image"] if image else ["text"]}
         check(expected["gpt-6.2-sol"] == {"contextWindow": 1050000, "maxTokens": 128000,
                                          "input": ["text", "image"]}, "sol_discovered_vision_and_capacity")
+        check(expected["gpt-6.3-astra"] == {"contextWindow": 1050000, "maxTokens": 128000,
+                                           "input": ["text", "image"]}, "astra_discovered_vision_and_capacity")
         check(expected["qwen3.8-flash"] == {"contextWindow": 1000000, "maxTokens": 131072,
                                           "input": ["text", "image"]}, "qwen_flash_discovered_vision_and_capacity")
         check(expected["qwen4-max"] == {"contextWindow": 1000000, "maxTokens": 262144,

@@ -24,9 +24,9 @@
       "provider": "openai",
       "dialect": "standard",
       "endpoint_prefix": "openai-astra",
-      "model": "gpt-6.2-astra",
-      "canonical_model": "gpt-6.2-astra",
-      "upstream": "gpt-6.2-astra",
+      "model": "gpt-6.3-astra",
+      "canonical_model": "gpt-6.3-astra",
+      "upstream": "gpt-6.3-astra",
       "protocols": ["open_ai_responses"],
       "effort_mappings": [],
       "reasoning_history": [["open_ai_responses", "accepted"]],
@@ -578,8 +578,8 @@
     {
       "profile": "openai",
       "identity": "chatgpt-astra",
-      "model": "gpt-6.2-astra",
-      "upstream": "gpt-6.2-astra",
+      "model": "gpt-6.3-astra",
+      "upstream": "gpt-6.3-astra",
       "dialect": "siwc",
       "reasoning_history": "accepted",
       "provider": "chatgpt",
@@ -874,11 +874,11 @@
   ],
   "models": [
     {
-      "id": "gpt-6.2-astra",
+      "id": "gpt-6.3-astra",
       "images": true,
       "files": true,
       "strict_tools": true,
-      "released_at": 1788393600,
+      "released_at": 1796947200,
       "developer": "OpenAI",
       "custom_tools": true,
       "video": false
