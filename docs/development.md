@@ -109,7 +109,7 @@ The existing synthetic client drivers own request budgets, timeout/cancellation,
 
 The `codex_*` installed-client gates (`MORPHIECORE_CODEX_BIN`) run `codex exec --json --ephemeral` against synthetic Responses (`gpt-6.2-sol` Code Mode default `functions` namespace replay), Anthropic Messages, and streaming OpenAI Chat targets (with hosted `web_search = "disabled"` and default non-grammar toolsets for cross-protocol routes).
 
-The `pi_gateway_context_discovery` gate additionally takes the current MorphieCore extension entry in `MORPHIECORE_PI_EXTENSION`. It connects real gateway discovery to native Pi model storage, selected-session context accounting and a separate offline RPC process. It checks metadata loading, not large-context inference quality or upstream token enforcement.
+The `pi_gateway_context_discovery` gate additionally takes the current MorphieCore extension entry in `MORPHIECORE_PI_EXTENSION`. It checks native Chat, Responses and Messages selection, session context accounting and offline RPC restoration. A discovered Messages model also runs a real Pi read tool and replays signed thinking and tool results through the gateway to a synthetic upstream. This does not qualify live Provider behavior or large-context inference.
 
 ### Real Provider checks
 

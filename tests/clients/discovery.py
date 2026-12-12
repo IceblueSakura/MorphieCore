@@ -1,4 +1,4 @@
-"""Current Pi consumes the real gateway directory and restores native planning metadata."""
+"""Current Pi discovers native APIs, runs signed Messages tools and restores offline metadata."""
 from contextlib import closing
 import http.client
 import json
@@ -6,13 +6,34 @@ from pathlib import Path
 import queue
 import sys
 
-from drivers import (Child, KEY, Pi, check, check_client_version, environment,
+from drivers import (Child, KEY, NEXT, READ, TEXT, Pi, check, check_client_version, environment,
                      private_json, shutdown_gateway)
+from recovery import State, assert_history, native_events, server, stage
+
+
+class Messages(State):
+    def upstream(self, headers, body):
+        phase = stage(body)
+        check(headers.get("x-api-key") == "synthetic-client-primary", "messages_credential")
+        check(body["model"] == "claude-haiku-5-5" and body["stream"] is True
+              and body["max_tokens"] == 2048 and "thread" not in body, "stateless_messages")
+        check(body["thinking"]["type"] == "adaptive" and body["output_config"]["effort"] == "low",
+              "native_messages_effort")
+        assert_history(body, phase, True, self.path, profile=False)
+        self.attempts.append(phase)
+        return 200, native_events(phase, self.path), "text/event-stream"
 
 
 def main():
     case, directory, gateway_binary, binary, extension = sys.argv[1:]
     root = Path(directory)
+    messages = Messages(True, root / "sample.txt")
+    messages.path.write_text(TEXT + "\n", encoding="utf-8")
+    with server(messages, False) as origin:
+        run(case, root, gateway_binary, binary, extension, messages, origin)
+
+
+def run(case, root, gateway_binary, binary, extension, messages, origin):
     agent = root / "pi-agent"
     agent.mkdir(mode=0o700)
     env = environment(root)
@@ -22,10 +43,12 @@ def main():
     check_client_version(case, version)
     domains = ["deepseek", "google", "opencode-go", "openrouter", "modelbest",
                "aliyun-dashscope-cn", "aliyun-tokenplan-cn", "openai", "xiaomi"]
-    private_json(root / "accounts.json", {"version": 1, "providers": {
+    providers = {
         domain: {"accounts": [{"name": "primary", "enabled": True,
                                "credential": {"alias": "primary"}}]}
-        for domain in domains}})
+        for domain in domains}
+    providers["opencode-go"]["accounts"][0]["base_url"] = origin + "/v1"
+    private_json(root / "accounts.json", {"version": 1, "providers": providers})
     private_json(root / "auth.json", {"version": 1, "agents": [
         {"agent_id": "fixture-agent", "key": KEY}]})
     bindings = {
@@ -47,9 +70,12 @@ def main():
         "kimi-k3.1-pro": ["dashscope-kimi-chat"],
         "qwen3.8-flash": ["dashscope-flash-responses", "aliyun-tokenplan-cn-responses"],
     }
-    private_json(root / "models.json", {"version": 1, "models": {
+    models = {
         model: {"candidates": [{"binding": binding} for binding in selected]}
-        for model, selected in bindings.items()}})
+        for model, selected in bindings.items()}
+    # The test origin replaces Go's context evidence. Declare its side of the mixed route.
+    models["mimo-v2.6-pro"]["candidates"][0]["context_window_tokens"] = 1048576
+    private_json(root / "models.json", {"version": 1, "models": models})
     private_json(root / "gateway.json", {"version": 1, "bind": "127.0.0.1:0",
         "accounts_file": "accounts.json", "auth_file": "auth.json", "models_file": "models.json",
         "credentials_dir": str(root / "credentials"), "oauth": {"renewal_timeout_ms": 0}})
@@ -76,11 +102,15 @@ def main():
               "google_native_protocol")
         check(directory["claude-haiku-5-5"]["upstream_protocols"] == ["messages"],
               "anthropic_native_protocol")
-        chat = {model for model, row in directory.items()
-                if row["preferred_interface"]["protocol"] == "chat_completions"}
-        check("minimax-m4" in chat, "native_chat_preflight")
+        apis = {"responses": "openai-responses", "chat_completions": "openai-completions",
+                "messages": "anthropic-messages"}
+        selected = {model: row["preferred_interface"]["protocol"]
+                    if row["preferred_interface"]["protocol"] in apis else "responses"
+                    for model, row in directory.items()}
+        check(selected["minimax-m4"] == "chat_completions", "native_chat_preflight")
+        check(selected["claude-haiku-5-5"] == "messages", "native_messages_preflight")
         rows = {model: next(iface["generation"] for iface in row["interfaces"]
-                if iface["protocol"] == ("chat_completions" if model in chat else "responses"))
+                if iface["protocol"] == selected[model])
                 for model, row in directory.items()}
         check(set(rows) == set(bindings), "public_model_identity")
         deepseek = rows["deepseek-v4.1-flash-1017"]["token_limits"]
@@ -102,10 +132,11 @@ def main():
                       "minicpm_thinking_off")
                 check("medium" in reasoning["effort"]["reasoning"]["values"],
                       "minicpm_standard_effort_carrier")
-        policy = {"baseUrl": f"http://127.0.0.1:{port}", "protocols": ["responses", "chat_completions"],
+        policy = {"baseUrl": f"http://127.0.0.1:{port}", "protocols": list(apis),
                   "contextWindow": 131072, "maxTokens": 2048, "timeoutSeconds": 5,
                   "modelOverrides": {"MiniCPM-V-4.7-1B": {"contextWindow": 200000},
-                                     "glm-5.4": {"maxTokens": 48000}}}
+                                     "glm-5.4": {"maxTokens": 48000},
+                                     "claude-haiku-5-5": {"maxTokens": 2048}}}
         expected = {}
         for model, generation in rows.items():
             limits = generation["token_limits"]
@@ -115,7 +146,7 @@ def main():
             output = limits["max_output_tokens"] or override.get("maxTokens", policy["maxTokens"])
             image = any(
                 domain["placement"] == "user" and domain["source"] == "inline"
-                and domain["detail"] == ("omitted" if model in chat else "auto")
+                and domain["detail"] == ("auto" if selected[model] == "responses" else "omitted")
                 and domain["state"] in ("faithful", "approved_adaptation")
                 and domain.get("mime_types")
                 for domain in generation["input"]["image"]
@@ -139,7 +170,7 @@ def main():
         check(expected["minicpm5-15b-a2.5b"] == {"contextWindow": 512000, "maxTokens": 2048,
                                                "input": ["text"]}, "minicpm5_endpoint_output_unknown")
         for model in expected:
-            expected[model]["api"] = "openai-completions" if model in chat else "openai-responses"
+            expected[model]["api"] = apis[selected[model]]
         private_json(root / "expected.json", expected)
         private_json(root / "policy.json", {"morphiecore": policy})
         env["PI_EXTENSIONS_CONFIG"] = str(root / "policy.json")
@@ -150,6 +181,11 @@ def main():
         with Child(["node", str(Path(__file__).with_suffix(".mjs")), str(package), extension, str(root)], env, root) as process:
             seeded = json.loads(process.wait(timeout=40))
         check(len(seeded["discovered"]) == len(expected), "native_refresh_count")
+        with Pi(binary, env, root, "claude-haiku-5-5", provider="morphiecore",
+                extensions=[extension]) as client:
+            client.prompt(f"{READ}: Read {messages.path}, then answer.", ["toolUse", "stop"])
+            client.prompt(f"{NEXT}: Repeat the answer without reading again.", ["stop"])
+        check(not messages.errors and messages.attempts == [1, 2, 3], "messages_tool_replay")
     except Exception:
         failed = True
         raise
@@ -171,7 +207,7 @@ def main():
                   "selected_rpc_planning_limits")
             check(stats["contextUsage"]["contextWindow"] == limits["contextWindow"], "rpc_context_accounting")
     print(json.dumps({"case": case, "version": version, "status": "passed",
-                      "models": actual}), flush=True)
+                      "messages_attempts": len(messages.attempts), "models": actual}), flush=True)
 
 
 if __name__ == "__main__":

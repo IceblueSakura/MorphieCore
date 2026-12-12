@@ -197,7 +197,7 @@ An empty array is no positive declaration, not a global statement about the nati
 
 Do not combine domains into an unsupported cross-product.
 
-Pi Responses emits inline images with explicit `auto`; Pi Chat omits detail. The MorphieCore Pi extension uses the matching `user` domain to advertise attachments. User-image support does not authorize images in tool results. Chat cannot preserve that placement; use a qualified Responses interface for tool images.
+Pi Responses emits inline images with explicit `auto`; Pi Chat and Messages omit detail. The MorphieCore Pi extension uses the matching `user` domain to advertise attachments. User-image support does not authorize images in tool results. Chat cannot preserve that placement; use a qualified Responses or Messages interface for tool images.
 
 Audio/video/document inputs and non-text output are not assessed by this runtime view.
 
