@@ -87,6 +87,7 @@ Known fields follow the [conversion ladder](#conversion-ladder); this table stat
 
 - Assistant text shorthand strings are accepted at intake.
 - Output items in history require standard fields (`type`, `id`, `role`, `content`, `status`). Assistant `output_text` may omit its empty `annotations` array under [semantic-equivalence compatibility](#semantic-equivalence-compatibility); no other required fields are inferred.
+- The [pinned OpenAI Python types](../../tests/upstream/sources.lock.json) require `id` on both `ResponseOutputMessageParam` and `ResponseReasoningItemParam`. `EasyInputMessageParam` accepts assistant text but its content-part union excludes `output_text`. A bare UUID is a valid identity; a missing ID on either output item rejects at intake.
 
 ### Candidate-local projection
 
@@ -196,6 +197,8 @@ Responses preserves `commentary` and `final_answer` labels; targets without phas
 ### Explanatory terminal reports
 
 Anthropic `stop_details` maps to `TerminalDetails.refusal`; OpenAI delivery omits carrier-less refusal categories/details via `openai.omit-explanatory-refusal-details.v1` and omits other carrier-less terminal explanations without changing the underlying stop cause or turning refusals into content.
+
+Messages omits a separate `TerminalDetails.explanation` under `messages.omit-terminal-explanation.v1` (`generation.terminal.explanation`, L4). The projection or direct SSE encoder records the omission at the boundary that removes it. The stop cause and native refusal details remain independent.
 
 ### Service policies and reports
 

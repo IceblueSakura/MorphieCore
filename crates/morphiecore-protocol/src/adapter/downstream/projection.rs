@@ -1220,6 +1220,70 @@ mod tests {
         crate::semantic::value::Text::new(s, "test text", 128).unwrap()
     }
 
+    #[test]
+    fn messages_reports_terminal_explanation_once_at_the_omitting_boundary() {
+        use crate::anthropic::messages::client::sse::ClientEventEncoder;
+
+        let events = [
+            StreamEvent::Started,
+            StreamEvent::Usage(Usage {
+                input_relation: InputTokenRelation::ExcludesCacheReadAndWrite,
+                total_relation: TotalTokenRelation::Unreported,
+                total_tokens: None,
+                ..Usage::operation(3, 2, 0)
+            }),
+            StreamEvent::Terminal {
+                terminal: StreamTerminal::Incomplete,
+                details: TerminalDetails {
+                    incomplete: Some(IncompleteReason::MaxOutputTokens),
+                    explanation: Some(TerminalExplanation {
+                        text: text("limit reached"),
+                    }),
+                    ..Default::default()
+                },
+            },
+        ];
+        let encode = |events: &[StreamEvent]| {
+            let mut encoder = ClientEventEncoder::new("msg_test", "test");
+            let mut bytes = Vec::new();
+            for event in events {
+                for frame in encoder.encode(event).unwrap() {
+                    bytes.extend_from_slice(&frame);
+                }
+            }
+            encoder.finish().unwrap();
+            (String::from_utf8(bytes).unwrap(), encoder.take_evidence())
+        };
+        let expected = |boundary| {
+            Effect::new(
+                "messages.omit-terminal-explanation.v1",
+                Field::TerminalExplanation,
+                boundary,
+                Change::Omit,
+            )
+        };
+        let (direct, encoded) = encode(&events);
+        assert!(direct.contains(r#""stop_reason":"max_tokens""#));
+        assert!(!direct.contains("limit reached"));
+        assert!(
+            encoded
+                .iter()
+                .eq([&expected(ConversionBoundary::EventEncode)])
+        );
+
+        let mut projection = ClientProjection::new(ClientAdapter::Messages, false, true);
+        let projected = projection.project(&events).unwrap();
+        let (wire, remaining) = encode(&projected);
+        assert_eq!(wire, direct);
+        assert!(remaining.is_empty());
+        assert!(
+            projection
+                .take_evidence()
+                .iter()
+                .eq([&expected(ConversionBoundary::EventProject)])
+        );
+    }
+
     fn responses_projection(wrapped_custom: bool) -> ClientProjection {
         let mut map = ToolDeliveryMap::default();
         map.entries.insert(

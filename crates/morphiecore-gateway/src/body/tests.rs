@@ -92,6 +92,37 @@ fn frames() -> Vec<Bytes> {
         .collect()
 }
 #[tokio::test]
+async fn revoking_the_queued_final_frame_prevents_ack_even_with_a_live_sender() {
+    let (tx, mut rx) = mpsc::channel(1);
+    let status = Arc::new(Status::default());
+    let state = status.clone();
+    let worker = tokio::spawn(async move {
+        let lane = Lane {
+            tx: &tx,
+            state: &state,
+        };
+        let mut trace = Trace::generation_trace(None);
+        send_final_frame(&lane, Bytes::from_static(b"success"), &mut trace).await
+    });
+    let Message::Chunk(first) = rx.recv().await.unwrap() else {
+        panic!("expected a queued success frame");
+    };
+    let mut output = Output {
+        report: Default::default(),
+        first: Some(first),
+        rx,
+        status: status.clone(),
+        abort: worker.abort_handle(),
+        ended: false,
+    };
+    // A deadline can revoke delivery before expiry drops the producer's ACK receiver.
+    assert!(status.cancel());
+    assert!(output.next().await.unwrap().is_err());
+    assert!(worker.await.unwrap().is_err());
+    assert!(!status.final_accepted());
+}
+
+#[tokio::test]
 async fn expiry_frames_the_accepted_prefix_without_waiting_for_producer_ack_poll() {
     let (tx, rx) = mpsc::channel(2);
     let status = Arc::new(Status::default());

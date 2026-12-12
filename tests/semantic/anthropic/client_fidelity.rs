@@ -83,7 +83,7 @@ fn omitted_assistant_reasoning_keeps_source_effort_timing_across_targets_and_app
         let rules = projected.evidence.rule_names();
         assert!(rules.contains(&"generation.collapse-configuration.v1"));
         assert!(rules.contains(&"generation.configuration-prefix-change.v1"));
-        let binding = &morphiecore::topology::catalog::google_bindings()[0];
+        let binding = morphiecore_test_harness::carbon();
         let endpoint = binding.endpoint();
         let (wire, rules) = endpoint.encode_request_with_rules(&request).unwrap();
         assert!(rules.contains(&"generation.collapse-configuration.v1"));
@@ -1584,7 +1584,7 @@ fn messages_tool_examples_keep_order_presence_and_tool_change_owners() {
             .features()
             .contains_key(&morphiecore::semantic::task::generation::Feature::ToolExamples)
     );
-    let bound = morphiecore::topology::catalog::messages_bindings()[0].endpoint();
+    let bound = morphiecore_test_harness::go_haiku().endpoint();
     assert!(
         bound
             .representation

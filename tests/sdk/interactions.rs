@@ -11,8 +11,9 @@ use morphiecore::{
     gateway::{Entry, Gateway, Limits},
     protocol::ClientProtocol,
     provider::{SecretMaterial, TrustedOrigin},
-    topology::{self, catalog::google_bindings},
+    topology,
 };
+use morphiecore_test_harness::carbon;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -126,7 +127,7 @@ async fn sdk_google_genai_interactions_loop() {
     let up_task = tokio::spawn(async move { axum::serve(up_listener, up_app).await.unwrap() });
     let _up_guard = ServerGuard(up_task.abort_handle());
 
-    let binding = &google_bindings()[0];
+    let binding = carbon();
     let mut provider = binding.provider();
     provider.origin = TrustedOrigin::parse(&up_origin).unwrap();
     let mut endpoint = binding.endpoint();

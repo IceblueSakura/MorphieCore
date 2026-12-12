@@ -4,7 +4,7 @@ use crate::morphiecore::{
     gateway::{Entry, Gateway, Limits, TaskEntries},
     protocol::{ClientProtocol, openai::GenerationApi},
     provider::{SecretMaterial, TrustedOrigin},
-    topology::{self, catalog::google_bindings},
+    topology,
 };
 use axum::{Router, routing::post};
 use serde_json::Value;
@@ -44,7 +44,7 @@ pub async fn start_messages() -> Fixture {
     start_with(GenerationApi::Chat, true, false).await
 }
 async fn start_with(profile: GenerationApi, messages: bool, strict: bool) -> Fixture {
-    let binding = &google_bindings()[0];
+    let binding = crate::carbon();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin =

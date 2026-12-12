@@ -5,7 +5,9 @@
 //! its first delta or at its end, so a redacted value can still open `redacted_thinking`.
 use crate::{
     CodecError,
+    conversion::generation::ConversionBoundary,
     failure::{CarrierReason, ShapeReason},
+    lowering::disposition::Rule,
     semantic::{
         context::ServiceClass,
         task::generation::{
@@ -226,7 +228,7 @@ impl ClientEventEncoder {
         for loss in super::projection::report_losses(
             source,
             selected.as_ref(),
-            crate::conversion::generation::ConversionBoundary::EventEncode,
+            ConversionBoundary::EventEncode,
         ) {
             if !self.losses.contains(&loss) {
                 self.losses.push(loss);
@@ -293,7 +295,7 @@ impl ClientEventEncoder {
                     schedule::Ready::OmitReasoning(item) => {
                         self.losses.push(super::projection::reasoning_omission(
                             item,
-                            crate::conversion::generation::ConversionBoundary::EventProject,
+                            ConversionBoundary::EventProject,
                         ));
                     }
                     schedule::Ready::ClosePart(item, part) => {
@@ -633,15 +635,12 @@ impl ClientEventEncoder {
                 };
                 let mut details = details.clone();
                 details.validate(outcome)?;
-                if details.explanation.as_ref().is_some() {
-                    let loss = super::projection::explanation_loss(
-                        crate::conversion::generation::ConversionBoundary::EventEncode,
+                if details.explanation.take().is_some() {
+                    self.losses.push(
+                        Rule::OMIT_MESSAGES_TERMINAL_EXPLANATION
+                            .effect(ConversionBoundary::EventEncode),
                     );
-                    if !self.losses.contains(&loss) {
-                        self.losses.push(loss);
-                    }
                 }
-                details.explanation = None;
                 let (stop, sequence) = crate::anthropic::messages::terminal::encode(
                     outcome,
                     self.progress,

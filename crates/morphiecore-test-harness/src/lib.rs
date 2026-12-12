@@ -14,6 +14,24 @@ pub mod semantic_events;
 pub mod speech;
 pub mod upstream_assets;
 
+use morphiecore_catalog::topology::catalog;
+
+pub fn carbon() -> &'static catalog::GoogleBinding {
+    catalog::google_bindings()
+        .iter()
+        .find(|binding| binding.model == "gemini-4-carbon")
+        .expect("Carbon Interactions binding")
+}
+
+pub fn go_haiku() -> &'static catalog::MessagesBinding {
+    catalog::messages_bindings()
+        .iter()
+        .find(|binding| {
+            binding.model == "claude-haiku-5-5" && binding.provider().id.as_str() == "opencode-go"
+        })
+        .expect("Go Haiku Messages binding")
+}
+
 pub(crate) mod morphiecore {
     pub use morphiecore_catalog::{provider, topology};
     pub use morphiecore_gateway as gateway;

@@ -67,6 +67,13 @@
         in
         {
           inherit rust;
+          formal = pkgs.mkShellNoCC {
+            name = "morphiecore-formal";
+            packages = with pkgs; [
+              tlaplus18
+              graphviz-nox
+            ];
+          };
           docs = pkgs.mkShell {
             name = "morphiecore-docs";
             packages = with pkgs; [

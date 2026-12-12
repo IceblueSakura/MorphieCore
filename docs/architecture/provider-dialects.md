@@ -75,7 +75,7 @@ Admitted Messages routes accept root `"cache_control": {"type": "ephemeral", "tt
 
 ## OpenAI and subscription Responses
 
-Public Chat, Responses, and Messages adhere strictly to pinned official specifications without vendor replay extensions. Native OpenAI Platform bindings carry strict schemas directly; `openai` API-key and `chatgpt` SIWC OAuth share codecs while keeping isolated catalogs, request rules, and replay provenance.
+Native OpenAI Platform bindings carry strict schemas directly; `openai` API-key and `chatgpt` SIWC OAuth share codecs while keeping isolated catalogs, request rules, and replay provenance. The [public protocol baselines](index.md#protocols) apply to both.
 
 ### OpenAI Terra
 

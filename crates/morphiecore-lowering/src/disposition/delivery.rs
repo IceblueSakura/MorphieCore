@@ -134,7 +134,7 @@ impl Rule {
     );
     pub const OMIT_MESSAGES_TERMINAL_EXPLANATION: Self = Self::new(
         "messages.omit-terminal-explanation.v1",
-        Field::Representation,
+        Field::TerminalExplanation,
         Change::Omit,
     );
     pub const OMIT_RESPONSES_UNREPRESENTED_INCOMPLETE_REASON: Self = Self::new(

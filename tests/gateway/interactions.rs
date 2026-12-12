@@ -11,8 +11,9 @@ use morphiecore::{
     gateway::{Entry, Gateway, Limits},
     protocol::{ClientProtocol, openai::GenerationApi},
     provider::{SecretMaterial, TrustedOrigin},
-    topology::{self, catalog::google_bindings},
+    topology,
 };
+use morphiecore_test_harness::{carbon, go_haiku};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -133,7 +134,7 @@ async fn stateless_json_and_sse_replay_signatures_and_cancel_upstream() {
     let _upstream = Guard(tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap()
     }));
-    let binding = &google_bindings()[0];
+    let binding = carbon();
     let mut provider = binding.provider();
     provider.origin = TrustedOrigin::parse(&origin).unwrap();
     let mut endpoint = binding.endpoint();
@@ -381,7 +382,7 @@ async fn downstream_interactions_stateless_auth_tools_cross_bridge_and_discovery
         axum::serve(cross_listener, cross_app).await.unwrap()
     }));
 
-    let binding = &google_bindings()[0];
+    let binding = carbon();
     let mut g_provider = binding.provider();
     g_provider.origin = TrustedOrigin::parse(&google_origin).unwrap();
     let mut g_endpoint = binding.endpoint();
@@ -423,7 +424,7 @@ async fn downstream_interactions_stateless_auth_tools_cross_bridge_and_discovery
         .into(),
         auth: morphiecore::provider::AuthScheme::Bearer,
     };
-    let msg_binding = &topology::catalog::messages_bindings()[0];
+    let msg_binding = go_haiku();
     let mut providers = vec![g_provider, cross_provider.clone()];
     let mut endpoints = vec![g_endpoint.clone()];
     let mut routes = vec![g_route];

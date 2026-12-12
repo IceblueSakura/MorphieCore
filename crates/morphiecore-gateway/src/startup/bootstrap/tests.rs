@@ -781,7 +781,10 @@ fn configured_accounts_preserve_order_targets_limits_and_replay_isolation() {
     );
     assert!(second.encode_request(&replay).is_err());
 
-    let google = &catalog::google_bindings()[0];
+    let google = catalog::google_bindings()
+        .iter()
+        .find(|binding| binding.model == "gemini-4-carbon")
+        .unwrap();
     let provider = google.provider();
     manager
         .add_api_key(

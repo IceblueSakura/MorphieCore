@@ -13,6 +13,7 @@ Acceptance notes are temporary development material. Keep the overall result and
   - [Source links and updates](#source-links-and-updates)
 - [Verification gates](#verification-gates)
   - [Offline baseline](#offline-baseline)
+  - [Bounded handoff check](#bounded-handoff-check)
   - [SDK loopback gate](#sdk-loopback-gate)
   - [Installed-client acceptance](#installed-client-acceptance)
   - [Real Provider checks](#real-provider-checks)
@@ -28,7 +29,7 @@ The Generation baseline has met the selected [partial-delivery exit](roadmap/ind
 
 | Area | Overall status |
 |---|---|
-| Generation and protocol integration | Standard Chat, Responses and Messages cover JSON/SSE, tools and native reasoning/history, plus reversible namespace aliases (`generation.alias-tool-namespaces.v1`) and grammar-free plain custom-text wrapping (`generation.wrap-plain-custom-tools.v1`). Independent directional fixtures and connected SDKs verify stateless continuation. Google is upstream-only; ordinary signatures without a standard carrier reject explicitly. |
+| Generation and protocol integration | Chat, Responses and Messages cover JSON/SSE, tools and native reasoning/history, plus reversible namespace aliases (`generation.alias-tool-namespaces.v1`) and grammar-free plain custom-text wrapping (`generation.wrap-plain-custom-tools.v1`). [Interactions](usage/client-requests.md#google-interactions) supports both directions, with gateway and `google-genai` loopback coverage for stateless JSON/SSE and tool replay. Ordinary signatures without a standard carrier reject explicitly. |
 | Agent workflows and discovery | Isolated pi/OpenCode tool, recall, summary and recovery workflows, plus Codex CLI Code Mode (`gpt-6.2-sol`) and cross-protocol Messages/Chat namespace-alias loops, are accepted. Gateway discovery reaches Pi model storage and session planning. Client, binding, and live Provider qualifications remain separately scoped. |
 | Runtime and credentials | Synthetic checks cover bounded retry, delivery and cancellation, credential isolation, OAuth renewal and pending verification. |
 | Diagnostics | Synthetic checks cover JSONL privacy and correlation across request/attempt and OAuth lifetimes, bounded queue loss and file-writer failure isolation. See the [observability contract](architecture/runtime-and-routing.md#observability). |
@@ -59,6 +60,7 @@ Keep application dependencies, protocol/SDK reference pins and installed Agent v
 | `tests/credential.rs` → `credential/` | Credential CLI and synthetic authority/store checks |
 | `tests/gateway.rs` → `gateway/` | Router, synthetic Providers and isolated binary startup |
 | `tests/process.rs` → `process/` | Bounded child I/O, timeouts, cancellation and descendant cleanup |
+| `tests/formal/` | Opt-in [TLA+ model checks](#bounded-handoff-check) for competing transitions |
 | `tests/sdk_loopback.rs` → `sdk/` | Explicit, serial SDK consumer checks against loopback authorities |
 | `tests/clients.rs` → `clients/` | Explicit installed-Agent checks with isolated state |
 | `tests/{sdk,clients,gateway}/test_*.py` | SDK/client oracles and OpenAPI schemas |
@@ -93,11 +95,32 @@ The baseline includes Rust tests, strict all-target linting, formatting, product
 
 All baseline inputs and authorities are synthetic. Credential/auth isolation, trusted origins, strict JSON, resource bounds, cancellation/release, replay isolation and honest terminal reporting remain required assertions.
 
+### Bounded handoff check
+
+The [Handoff model](../tests/formal/handoff/Handoff.tla) checks one queued success frame against one worker cancellation in [body.rs](../crates/morphiecore-gateway/src/body.rs). Publication is already frozen. Local acknowledgement is not network receipt or [final settlement](architecture/runtime-and-routing.md#streaming-and-delivery). The ordinary build needs no Java.
+
+From the project root, use the dedicated shell and keep TLC state and generated graphs outside the checkout:
+
+```sh
+nix develop .#formal --command bash -ec '
+  out=$(mktemp -d)
+  cp tests/formal/handoff/Handoff.{tla,cfg} "$out/"
+  cd "$out"
+  tlc -dump dot,actionlabels handoff.dot Handoff.tla
+  dot -Tsvg handoff.dot -o handoff.svg
+  echo "$out/handoff.svg"
+'
+```
+
+Check both terminal paths in the graph: `Check → Ack → Cancel` preserves acceptance; `Cancel → Check` rejects the frame. For a negative control, in the disposable copy only, remove the `reader # "HoldingLock"` guard from `Cancel`. Running `tlc Handoff.tla` there must violate `NoDoubleWin` via `Check → Cancel → Ack`.
+
+When covered code changes, compare all writers and lock boundaries against the model's sync commit. Run the original model first, update it to match the code, and replay unexpected counterexamples against Rust. Keep feasible failures as regression tests. Advance the sync commit only after checking both winners, the negative control and the corresponding [revocation](../crates/morphiecore-gateway/src/body/tests.rs) and [acceptance](../crates/morphiecore-gateway/src/tests/affinity.rs) tests. A passing model covers only its stated bounds.
+
 ### SDK loopback gate
 
 Select stateless consumers only while the [stateful freeze](architecture/history-and-replay.md#stateful-history) applies.
 
-Use the existing SDK integration target and locked Python/TypeScript consumers serially against test-owned loopback authorities. Check actual decoded results, incremental callbacks, complete returned history and independent next-upstream expectations. Keep API-key and subscription startup construction at the production loader boundary, with synthetic credentials and explicit target contracts.
+Use the existing SDK integration target and locked Python/TypeScript consumers serially against test-owned loopback authorities. Set `MORPHIECORE_SDK_PYTHON` to the absolute path of `tests/sdk/.venv/bin/python` for Python consumers. Check actual decoded results, incremental callbacks, complete returned history and independent next-upstream expectations. Keep API-key and subscription startup construction at the production loader boundary, with synthetic credentials and explicit target contracts.
 
 Binary bodies, multipart inputs and asynchronous job states belong to their operation's tests. Generation round trips do not replace those lifecycle checks.
 

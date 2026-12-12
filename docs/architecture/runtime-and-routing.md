@@ -178,7 +178,7 @@ Delivery lifecycle and event streaming are coordinated by [`ResponseDelivery`](.
 - **Pre-publication holding:** Bounded lifecycle-only frames wait for content while the one same-target retry remains possible.
 - **Publication freeze:** Flushing frames irreversibly prohibits another upstream send. After failure, drain validated content that still fits, then end with one protocol error frame and a clean body end, never a success terminal. Production Generation delivery reserves room inside its wire and event budgets for the error. It frames the error from the acknowledged prefix, even when normal encoding has already failed. Failure handoff is bounded to 2 s; if the error does not fit or cannot be handed off, abort the transport.
 - **Honest completion:** Validated upstream EOF gates the successful terminal, not earlier content frames.
-- **Final handoff:** Final-frame acceptance and cancellation share one fence. Before acceptance, cancellation revokes delivery; afterward only synchronous completion checks, health/affinity settlement and diagnostics remain. Acceptance alone never makes a failed or neutral operation successful.
+- **Final handoff:** Final-frame acceptance and cancellation share one fence. Before acceptance, cancellation revokes delivery; afterward only synchronous completion checks, health/affinity settlement and diagnostics remain. Acceptance alone never makes a failed or neutral operation successful. See the [bounded handoff check](../development.md#bounded-handoff-check) when changing this fence.
 
 #### Semantic stream normalization
 

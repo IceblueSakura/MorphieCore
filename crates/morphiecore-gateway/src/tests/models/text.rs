@@ -664,7 +664,11 @@ fn text_reasoning_uses_source_scopes_and_never_advertises_noop_activation_or_def
         .as_ref()
         .clone();
     let mut candidate = entry.candidates[0].as_ref().clone();
-    candidate.endpoint = crate::topology::catalog::google_bindings()[0].endpoint();
+    candidate.endpoint = crate::topology::catalog::google_bindings()
+        .iter()
+        .find(|binding| binding.model == "gemini-4-carbon")
+        .unwrap()
+        .endpoint();
     candidate.endpoint.bound_replay_scope = entry.candidates[0].endpoint.bound_replay_scope.clone();
     entry.candidates = vec![Arc::new(candidate.clone())];
     let value = descriptor(entry.clone());
@@ -688,7 +692,11 @@ fn text_reasoning_uses_source_scopes_and_never_advertises_noop_activation_or_def
             .as_array()
             .is_some_and(|values| values.contains(&json!("adaptive")))
     );
-    candidate.endpoint = crate::topology::catalog::messages_bindings()[0].endpoint();
+    candidate.endpoint = crate::topology::catalog::messages_bindings()
+        .iter()
+        .find(|binding| binding.model == "claude-haiku-5-5")
+        .unwrap()
+        .endpoint();
     candidate.endpoint.bound_replay_scope = entry.candidates[0].endpoint.bound_replay_scope.clone();
     entry.candidates = vec![Arc::new(candidate)];
     let value = descriptor(entry);

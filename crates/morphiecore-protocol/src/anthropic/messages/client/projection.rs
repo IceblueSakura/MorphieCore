@@ -139,17 +139,6 @@ pub fn metadata_losses(
     }
     losses
 }
-pub(super) fn explanation_loss(
-    direction: crate::conversion::generation::ConversionBoundary,
-) -> crate::conversion::generation::Effect {
-    crate::conversion::generation::Effect::Field {
-        rule: crate::conversion::generation::RuleId::new("messages.omit-terminal-explanation.v1"),
-        field: crate::conversion::generation::Field::TerminalExplanation,
-        boundary: direction,
-        change: crate::conversion::generation::Change::Omit,
-        owner: crate::conversion::generation::Owner::Root,
-    }
-}
 /// Shared by JSON and SSE delivery. Lost report detail/scope and a changed scalar usage
 /// view are independent adaptations; a report without a selected view records only the former.
 pub fn report_losses(

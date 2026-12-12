@@ -47,7 +47,7 @@ Generation uses standard downstream APIs only. Uncarriable ordinary signatures f
 | Google ordinary-signature boundary (R02/R06) | Standard stateless delivery rejects ordinary call signatures without a lawful carrier. Experimental managed Responses remains disabled; [fields and reasons](../architecture/history-and-replay.md#stateless-api-boundaries) own the limitation. | Reopen only with an official standard carrier and concrete client need; no private replay profile or client adaptation is scheduled |
 | Real Haiku protected output (R01) | Current OpenCode's original Chat loop and an explicit adaptive/medium discriminator produce no protected owners; existing carrier repair remains verified. | Resume when the same profile actually yields protected output. Missing activation alone does not justify another repair or automatic effort-to-activation mapping. |
 | Interactions signed-call authority | Existing scoped decoding recognizes a call signature, but pinned ordinary-call types and observed issuance do not establish a current official carrier. | Select current primary schema and an actual sample before expanding qualification; if observed, standard stateless delivery retains its explicit attachment rejection |
-| DeepSeek Responses replay without message `id` | OpenCode's next request after a `deepseek-v4.1-flash-1017` turn returns HTTP 400 `invalid_request` through the public gateway, reproducibly. That model's Responses output carries bare UUID message and reasoning ids, while GLM, Grok and GPT return `msg_`/`rs_` ids and replay successfully. The failing history holds an assistant `message` item without `id`; the client is inferred, not verified, to drop ids that lack the prefix. Replaying that item with any `id` (`msg_…` or the UUID) or as a plain `{role, content}` message succeeds; removing the reasoning item, `phase` or `include` does not. pi keeps ids and passes. The rejecting layer (intake or target) and the serving binding are not localized. | Localize the rejecting layer and the id source from an exact request/target trace, and recheck the current official Responses input-item schema for id-less assistant messages. Then select between gateway-minted `msg_`/`rs_` aliases for non-prefixed native ids and admitting id-less assistant messages under the [conversion ladder](../architecture/adaptation.md#conversion-ladder). Do not rewrite history, drop reasoning or retry with altered input |
+| DeepSeek Responses replay in OpenCode | With a synthetic upstream on the fixed `deepseek-responses` binding for `deepseek-v4.1-flash-1017`, the gateway preserves UUIDs. OpenCode drops both `reasoning.id` and assistant `message.id` on replay; [intake](../architecture/adaptation.md#client-responses-history-shorthand) rejects before dispatch (400). Prefixing just one upstream ID still fails; `rs_` and `msg_` together pass. pi preserves both UUIDs. The original deployment's binding remains unknown. | Prefer client preservation of opaque IDs. Before selecting gateway aliases, establish the affected live binding and define collision, provenance and JSON/SSE identity guarantees. Require untouched OpenCode continuation and a pi control. Do not relax required IDs, drop reasoning or retry with edited input. |
 
 ### Content and client qualification
 
@@ -110,16 +110,14 @@ The [routing boundaries](../architecture/runtime-and-routing.md#failover) and cr
 
 ### Maintainability
 
-These structural observations from the 2026-11-21 review need a design selection; none is a known behavior defect.
+The [roadmap](index.md#incremental-architecture-and-verification) selects work from these observations. An implementation discrepancy does not by itself establish a client-visible failure.
 
 | Issue | Current boundary | Re-entry / decision |
 |---|---|---|
-| Standalone task topology types | Images, speech, transcription and embedding routes repeat endpoint/route/entry shapes. | Select one shared task topology type when a new task or a second binding per task is scheduled |
+| Standalone task topology types | Qwen Image already has two ordered bindings. Startup selection and target binding both match an ordered catalog subsequence. | Share the ordering rule when changing this path; retain independent credential checks and task-specific lifecycles. Consider shared topology types only for demonstrated common contracts. |
 | Standalone task request construction | Task requests are assembled field by field and validated at use. | Introduce validated constructors with the next task-request change |
 | Derived local scopes | `LocalScope::DERIVED` identities are allocated at several call sites. | Centralize allocation when a new derived owner is added |
-| Rule identifiers | Disposition rule IDs are spread across codec modules and the lowering table. | Select a single registry if rule drift or duplicate IDs are observed |
 | Credential reads | Borrowing takes the store's exclusive brief lock for read-only access. | Introduce shared-lock reads if contention is measured under renewal or many accounts |
-| Catalog order in tests | Some tests index catalog bindings by position (for example `messages_bindings()[0]`). | Look bindings up by identity when the catalog gains another entry of that kind |
 
 ## Deferred protocol follow-ups
 

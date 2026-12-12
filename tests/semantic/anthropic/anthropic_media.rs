@@ -64,8 +64,8 @@ fn native_image_size_counts_encoded_base64_bytes() {
 use morphiecore::{
     protocol::{anthropic::messages::Profile, native::ReplayTarget},
     semantic::task::generation::*,
-    topology::catalog,
 };
+use morphiecore_test_harness::go_haiku;
 use serde_json::{Value, json};
 
 fn target() -> ReplayTarget {
@@ -295,7 +295,7 @@ fn document_context_normalizes_null_and_preserves_per_use_values_in_messages_and
         input.conversation = Some(
             morphiecore::semantic::context::ConversationContext::conversation("synthetic").unwrap(),
         );
-        catalog::messages_bindings()[0]
+        go_haiku()
             .endpoint()
             .encode_request_with_rules(&input)
             .unwrap();
@@ -744,7 +744,7 @@ fn unrepresentable_sources_and_uncalibrated_options_fail_without_losing_filename
         .is_ok()
     );
     use morphiecore::protocol::openai::{Dialect, GenerationApi as Client, GenerationCodec};
-    let endpoint = catalog::messages_bindings()[0].endpoint();
+    let endpoint = go_haiku().endpoint();
     let chat = GenerationCodec::new(Client::Chat, Dialect::ModelBest, None);
     let decode = |content: Value| {
         let mut request = chat

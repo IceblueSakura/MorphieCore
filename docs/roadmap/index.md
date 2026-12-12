@@ -8,6 +8,7 @@ This page owns active scope, planned execution order, pending decisions, deferre
 
 - [Current status](#current-status)
 - [Planned order](#planned-order)
+  - [Incremental architecture and verification](#incremental-architecture-and-verification)
   - [Stage 4 pending scope](#stage-4-pending-scope)
   - [Stage 5 backlog](#stage-5-backlog)
 - [Pending decisions](#pending-decisions)
@@ -33,6 +34,21 @@ This page owns active scope, planned execution order, pending decisions, deferre
 | **3 — Conditional compatibility follow-ups** | [Conditional packages](unscheduled-issues.md#conditional-stage-3-follow-ups) | Separate policy selection and affected-loop verification; not default Stage-4 blockers |
 | **4 — Pending modalities, Decision & Files** | Decision extensions, Files/Uploads, and unselected media extensions | Verified request/result contracts, media bounds, resource isolation, cancellation, and client loops |
 | **5 — Unscheduled follow-ups** | Citations, tool discovery, hosted tools, server-side compaction, Batch, and Realtime | Explicit per-slice design selection and scheduling prior to implementation |
+
+### Incremental architecture and verification
+
+Run these slices alongside Stages 3–4. Start with a user workflow or a costly failure, identify the decision owner, and choose the cheapest check that would catch a regression. Prefer types for invalid states, directional fixtures and properties for wire transformations, and bounded models for competing transitions. Keep independent slices shippable under the [partial-delivery exit](#partial-delivery-exit).
+
+At each exit remove completed work, return unresolved evidence gaps to the [issue register](unscheduled-issues.md), and choose the next slice by observed user impact or repeated changes to the same rule. Do not require an architecture rewrite before feature work.
+
+| Trigger | Next slice and exit |
+|---|---|
+| Delivery review | Trace publication, content readiness, validated EOF, local acknowledgement and health settlement to their writers. Use the [handoff model](../development.md#bounded-handoff-check) and Rust cancellation tests to guard any simplification. Keep these milestones distinct. |
+| Recovery change | Model [same-target recovery](../architecture/runtime-and-routing.md#bounded-same-target-retry) separately. Check one target, at most two serial sends and no new send after publication. Exercise delayed EOF, trailing failure and cancellation in Rust before sharing any terminal predicate. |
+| Next public resource route | Before activation, make error format and private-capture eligibility explicit at ingress, independent of diagnostic labels. Check authentication before body reads, unknown paths, Files, Video and JSON file edits with capture enabled. |
+| Next binding or projection change | Share only duplicated decisions: ordered image candidate resolution, or one target capability used by discovery, preflight and preparation. Check accepted and rejected cases against independent wire expectations. |
+| Credential or upload lifecycle change | Select one competing operation pair: renewal versus restart/removal, or file leases versus delete. Require crash/restart or cancellation tests; model only unresolved interleavings. Keep real [account qualification](unscheduled-issues.md#routing-qualification) separate. |
+| Next client or media qualification | Pick one [current workflow gap](unscheduled-issues.md#content-and-client-qualification) or delivered media profile. Verify the affected client and binding separately from synthetic SDK checks. Preserve independent Stage 4 progress. |
 
 ### Stage 4 pending scope
 
