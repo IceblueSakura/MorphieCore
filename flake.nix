@@ -1,5 +1,5 @@
 {
-  description = "Reusable MorphieCore development environments";
+  description = "MorphieCore development environments";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
   inputs.rust-overlay = {
@@ -8,73 +8,69 @@
   };
 
   outputs =
-    { nixpkgs, rust-overlay, ... }:
+    {
+      self,
+      nixpkgs,
+      rust-overlay,
+    }:
     let
-      systems = [
+      inherit (nixpkgs) lib legacyPackages;
+      forAllSystems = lib.genAttrs [
         "x86_64-linux"
         "aarch64-linux"
         "aarch64-darwin"
       ];
-      forAllSystems = nixpkgs.lib.genAttrs systems;
-      shellsFor =
+    in
+    {
+      formatter = forAllSystems (system: legacyPackages.${system}.nixfmt);
+
+      devShells = forAllSystems (
         system:
         let
-          pkgs = import nixpkgs {
-            inherit system;
-            overlays = [ rust-overlay.overlays.default ];
-          };
-          toolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+          pkgs = legacyPackages.${system};
+          rustBin = rust-overlay.lib.mkRustBin { } pkgs;
+          toolchain = rustBin.fromRustupToolchainFile ./rust-toolchain.toml;
+          # Coverage data must be read by the LLVM tools shipped with rustc.
           llvmBin = "${toolchain}/lib/rustlib/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/bin";
-          llvmTools = pkgs.linkFarm "morphiecore-llvm-tools" (
-            map
-              (name: {
-                name = "bin/${name}";
-                path = "${llvmBin}/${name}";
-              })
-              [
-                "llvm-cov"
-                "llvm-profdata"
-              ]
-          );
-          coverageEnv = {
-            LLVM_COV = "${llvmTools}/bin/llvm-cov";
-            LLVM_PROFDATA = "${llvmTools}/bin/llvm-profdata";
+          llvmTools = pkgs.linkFarm "morphiecore-llvm-tools" {
+            "bin/llvm-cov" = "${llvmBin}/llvm-cov";
+            "bin/llvm-profdata" = "${llvmBin}/llvm-profdata";
           };
-          cargoLlvmCov =
-            (pkgs.cargo-llvm-cov.override {
-              rustPlatform = pkgs.makeRustPlatform {
-                cargo = toolchain;
-                rustc = toolchain;
-              };
-            }).overrideAttrs
-              (old: {
-                # Keep the package's own instrumented fixtures on the same toolchain.
-                env = old.env // coverageEnv;
-              });
-          rust = pkgs.mkShell {
-            name = "morphiecore-rust";
-            packages = with pkgs; [
-              toolchain
-              cargoLlvmCov
-              llvmTools
-              # aws-lc-sys compiles native code.
-              cmake
-              pkg-config
-            ];
-            inherit (coverageEnv) LLVM_COV LLVM_PROFDATA;
-            RUST_SRC_PATH = "${toolchain}/lib/rustlib/src/rust/library";
-          };
+          nativeTools = with pkgs; [
+            cmake
+            pkg-config
+          ];
+          rustShell =
+            name: extraPackages:
+            pkgs.mkShell {
+              inherit name;
+              packages =
+                extraPackages
+                ++ [
+                  toolchain
+                  pkgs.cargo-llvm-cov
+                  llvmTools
+                ]
+                ++ nativeTools;
+              LLVM_COV = "${llvmTools}/bin/llvm-cov";
+              LLVM_PROFDATA = "${llvmTools}/bin/llvm-profdata";
+              RUST_SRC_PATH = "${toolchain}/lib/rustlib/src/rust/library";
+            };
         in
         {
-          inherit rust;
-          formal = pkgs.mkShellNoCC {
-            name = "morphiecore-formal";
-            packages = with pkgs; [
-              tlaplus18
-              graphviz-nox
-            ];
-          };
-          docs = pkgs.mkShell {
+          rust = rustShell "morphiecore-rust" [ ];
+          default = rustShell "morphiecore-dev" (
+            with pkgs;
+            [
+              ffmpeg-headless
+              python314
+              uv
+              nodejs_26
+              git
+              nixfmt
+            ]
+          );
+          docs = pkgs.mkShellNoCC {
             name = "morphiecore-docs";
             packages = with pkgs; [
               git
@@ -82,69 +78,49 @@
               python314
             ];
           };
-          default = pkgs.mkShell {
-            name = "morphiecore-dev";
-            inputsFrom = [ rust ];
-            inherit (rust) RUST_SRC_PATH LLVM_COV LLVM_PROFDATA;
+          formal = pkgs.mkShellNoCC {
+            name = "morphiecore-formal";
             packages = with pkgs; [
-              ffmpeg-headless
-              python314
-              uv
-              nodejs_26
-              git
-              nixfmt
+              tlaplus18
+              graphviz-nox
             ];
           };
         }
-        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
-          let
-            target = pkgs.pkgsStatic.stdenv.hostPlatform.rust.rustcTarget;
-            targetEnv = builtins.replaceStrings [ "-" ] [ "_" ] target;
-            cc = pkgs.pkgsStatic.stdenv.cc;
-          in
-          {
-            release = pkgs.mkShell {
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          release =
+            let
+              inherit (pkgs.pkgsStatic.stdenv) cc hostPlatform;
+              target = hostPlatform.rust.rustcTarget;
+              targetEnv = lib.replaceStrings [ "-" ] [ "_" ] target;
+              linker = "${cc}/bin/${cc.targetPrefix}cc";
+            in
+            pkgs.mkShell {
               name = "morphiecore-static-release";
-              packages = [
-                (toolchain.override { targets = [ target ]; })
-                pkgs.cmake
-                pkgs.pkg-config
-                cc
-              ];
+              packages = [ (toolchain.override { targets = [ target ]; }) ] ++ nativeTools ++ [ cc ];
               CARGO_BUILD_TARGET = target;
-              "CARGO_TARGET_${pkgs.lib.toUpper targetEnv}_LINKER" = "${cc}/bin/${cc.targetPrefix}cc";
-              "CC_${targetEnv}" = "${cc}/bin/${cc.targetPrefix}cc";
+              "CARGO_TARGET_${lib.toUpper targetEnv}_LINKER" = linker;
+              "CC_${targetEnv}" = linker;
             };
-          }
-        );
-    in
-    {
-      devShells = forAllSystems shellsFor;
-      formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixfmt);
-      checks = forAllSystems (
-        system:
-        let
-          pkgs = nixpkgs.legacyPackages.${system};
-          shell = shellsFor system;
-        in
-        {
-          toolchain =
-            pkgs.runCommand "morphiecore-toolchain-check"
-              {
-                nativeBuildInputs = shell.default.nativeBuildInputs;
-              }
-              ''
-                rustc --version
-                cargo --version
-                cargo-clippy --version
-                rustfmt --version
-                python3 --version
-                uv --version
-                cmake --version
-                pkg-config --version
-                touch "$out"
-              '';
         }
       );
+
+      checks = forAllSystems (system: {
+        toolchain =
+          legacyPackages.${system}.runCommand "morphiecore-toolchain-check"
+            {
+              inherit (self.devShells.${system}.default) nativeBuildInputs;
+            }
+            ''
+              rustc --version
+              cargo --version
+              cargo-clippy --version
+              rustfmt --version
+              python3 --version
+              uv --version
+              cmake --version
+              pkg-config --version
+              touch "$out"
+            '';
+      });
     };
 }
