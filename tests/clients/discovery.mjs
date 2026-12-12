@@ -51,6 +51,7 @@ const rows = [];
 for (const [id, { contextWindow, maxTokens, input }] of Object.entries(expected)) {
   const model = runtime.getModel("morphiecore", id);
   assert(model, `discovered model ${id}`);
+  assert.equal(model.api, expected[id].api, `selected gateway protocol ${id}`);
   assert.equal(model.contextWindow, contextWindow, `registry context ${id}`);
   assert.equal(model.maxTokens, maxTokens, `registry output ${id}`);
   assert.deepEqual(model.input, input, `registry image carriage ${id}`);

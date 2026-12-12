@@ -299,12 +299,7 @@ impl<'a> Entry<'a> {
         );
         Self {
             model: entry.public.id.as_str(),
-            protocol: match protocol {
-                ClientProtocol::Chat => "chat_completions",
-                ClientProtocol::Responses => "responses",
-                ClientProtocol::Messages => "messages",
-                ClientProtocol::Interactions => "interactions",
-            },
+            protocol: super::discovery::protocol_name(protocol),
             delivery_modes: contract.delivery_modes().to_vec(),
             agent_defaults: Some(contract.defaults()),
             embedding: None,

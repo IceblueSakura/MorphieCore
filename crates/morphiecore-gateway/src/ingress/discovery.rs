@@ -5,8 +5,9 @@ mod media;
 
 use super::models::{response, running};
 use crate::{
-    ApiError, BoundEntry, Runtime, StartupError, protocol::ClientProtocol,
-    topology::CompiledTopology,
+    ApiError, BoundEntry, Runtime, StartupError,
+    protocol::ClientProtocol,
+    topology::{CompiledTopology, GenerationProtocol},
 };
 use axum::{
     extract::{Path, State, rejection::PathRejection},
@@ -15,10 +16,31 @@ use axum::{
 };
 use bytes::Bytes;
 use serde::Serialize;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 const MAX_MODELS: usize = 64;
 const MAX_BYTES: usize = 1 << 20;
+
+fn native_protocol(protocol: GenerationProtocol) -> ClientProtocol {
+    match protocol {
+        GenerationProtocol::OpenAiChat => ClientProtocol::Chat,
+        GenerationProtocol::OpenAiResponses => ClientProtocol::Responses,
+        GenerationProtocol::AnthropicMessages => ClientProtocol::Messages,
+        GenerationProtocol::GoogleInteractions => ClientProtocol::Interactions,
+    }
+}
+
+pub(super) fn protocol_name(protocol: ClientProtocol) -> &'static str {
+    match protocol {
+        ClientProtocol::Chat => "chat_completions",
+        ClientProtocol::Responses => "responses",
+        ClientProtocol::Messages => "messages",
+        ClientProtocol::Interactions => "interactions",
+    }
+}
 
 pub(crate) struct Contracts {
     pub(crate) interfaces: BTreeMap<(ClientProtocol, String), contract::Interface>,
@@ -44,16 +66,8 @@ impl Preference {
             basis: "primary_candidate_native_protocol_and_agent_default_preflight",
             uniform: None,
         };
-        use crate::topology::GenerationProtocol;
         let primary = entry.candidates[0].endpoint.protocol;
-        let (protocol, name) = match primary {
-            GenerationProtocol::OpenAiChat => (ClientProtocol::Chat, "chat_completions"),
-            GenerationProtocol::OpenAiResponses => (ClientProtocol::Responses, "responses"),
-            GenerationProtocol::AnthropicMessages => (ClientProtocol::Messages, "messages"),
-            GenerationProtocol::GoogleInteractions => {
-                (ClientProtocol::Interactions, "interactions")
-            }
-        };
+        let protocol = native_protocol(primary);
         let key = (protocol, entry.public.id.as_str().into());
         let Some(native) = entries.get(&key) else {
             return preference;
@@ -70,7 +84,7 @@ impl Preference {
             return preference;
         }
         preference.state = "assessed";
-        preference.protocol = Some(name);
+        preference.protocol = Some(protocol_name(protocol));
         preference.uniform = Some(
             qualified.iter().all(|qualified| *qualified)
                 && entry.candidates.len() == native.candidates.len()
@@ -149,6 +163,7 @@ struct Model<'a> {
     id: &'a str,
     name: &'a str,
     owned_by: &'a str,
+    upstream_protocols: BTreeSet<&'static str>,
     preferred_interface: &'a Preference,
     interfaces: Vec<&'a contract::Interface>,
 }
@@ -186,9 +201,17 @@ impl TextModelView {
                 id: label.as_str(),
                 name: label.as_str(),
                 owned_by: metadata.developer(),
+                upstream_protocols: BTreeSet::new(),
                 preferred_interface: &contracts.preferences[label],
                 interfaces: vec![],
             });
+            // A protocol is a binding fact even if its native client preflight fails.
+            descriptor.upstream_protocols.extend(
+                entry
+                    .candidates
+                    .iter()
+                    .map(|candidate| protocol_name(native_protocol(candidate.endpoint.protocol))),
+            );
             descriptor
                 .interfaces
                 .push(contracts.interfaces.get(key).ok_or(StartupError::Binding)?);

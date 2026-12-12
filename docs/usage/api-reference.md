@@ -171,11 +171,15 @@ Decision results are complete JSON with reported usage and typed answers; native
 
 ### Generation Text model discovery
 
-Use the ordinary gateway Agent key with `GET /v1/morphiecore/models`, or append a public model ID for one descriptor. The enhanced view includes only activated Generation Text interfaces (`chat_completions`, `responses`, `messages`), with assessed image-input domains where applicable. Standard `/v1/models` remains unchanged; Generation capabilities share the same compiled contract. Other-task discovery is [deferred](../roadmap/index.md#deferred-generation-semantics).
+Use the ordinary gateway Agent key with `GET /v1/morphiecore/models`, or append a public model ID for one descriptor. The enhanced view includes only activated Generation Text interfaces (`chat_completions`, `responses`, `messages`, `interactions`), with assessed image-input domains where applicable. Standard `/v1/models` remains unchanged; Generation capabilities share the same compiled contract. Other-task discovery is [deferred](../roadmap/index.md#deferred-generation-semantics).
 
 List responses use `object: "morphiecore.model_list"` with an array in `data`; retrieval uses `object: "morphiecore.model"` with the same descriptor in `data`.
 
-Each descriptor has `id`, `name`, `owned_by`, `preferred_interface` and `interfaces`.
+Each descriptor has `id`, `name`, `owned_by` and three distinct protocol declarations:
+
+- `upstream_protocols` lists the sorted, distinct protocol families of the active upstream bindings. It remains factual even when preflight cannot recommend a native interface. A mixed list does not indicate candidate order or predict the target of a request.
+- `interfaces` describes the **downstream** APIs the gateway accepts, including conversions. Match by `protocol`, never by array position or total length. Ignore unimplemented protocols and check the requested delivery mode and capabilities on the selected interface.
+- `preferred_interface` recommends a preflight-qualified native match. Prefer it when allowed and usable; otherwise follow client policy. Do not switch protocols to retry a request.
 
 Each interface identifies its public protocol and delivery modes, plus `input`, `output`, planning `token_limits`, text `features` and reasoning history/activation/effort declarations under `generation`.
 
@@ -193,7 +197,7 @@ An empty array is no positive declaration, not a global statement about the nati
 
 Do not combine domains into an unsupported cross-product.
 
-Pi Responses emits inline images with explicit `auto`. The MorphieCore Pi extension uses the `user` domain to advertise attachments and retains both placements' MIME evidence for requests. User-image support does not authorize images in tool results.
+Pi Responses emits inline images with explicit `auto`; Pi Chat omits detail. The MorphieCore Pi extension uses the matching `user` domain to advertise attachments. User-image support does not authorize images in tool results. Chat cannot preserve that placement; use a qualified Responses interface for tool images.
 
 Audio/video/document inputs and non-text output are not assessed by this runtime view.
 

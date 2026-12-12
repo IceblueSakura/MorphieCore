@@ -374,12 +374,7 @@ impl Interface {
             .collect();
         Self {
             task: "generation",
-            protocol: match entry.client.protocol() {
-                ClientProtocol::Chat => "chat_completions",
-                ClientProtocol::Responses => "responses",
-                ClientProtocol::Messages => "messages",
-                ClientProtocol::Interactions => "interactions",
-            },
+            protocol: super::protocol_name(entry.client.protocol()),
             delivery_modes,
             request_cases,
             generation: Generation {

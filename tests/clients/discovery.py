@@ -69,8 +69,19 @@ def main():
             data = response.read((1 << 20) + 1)
             check(response.status == 200 and len(data) <= 1 << 20, "discovery_document")
             document = json.loads(data)
-        rows = {row["id"]: next(iface["generation"] for iface in row["interfaces"]
-                if iface["protocol"] == "responses") for row in document["data"]}
+        directory = {row["id"]: row for row in document["data"]}
+        check(directory["mimo-v2.6-pro"]["upstream_protocols"] == ["chat_completions", "responses"],
+              "mixed_binding_protocols")
+        check(directory["gemini-4-hydrogen"]["upstream_protocols"] == ["interactions"],
+              "google_native_protocol")
+        check(directory["claude-haiku-5-5"]["upstream_protocols"] == ["messages"],
+              "anthropic_native_protocol")
+        chat = {model for model, row in directory.items()
+                if row["preferred_interface"]["protocol"] == "chat_completions"}
+        check("minimax-m4" in chat, "native_chat_preflight")
+        rows = {model: next(iface["generation"] for iface in row["interfaces"]
+                if iface["protocol"] == ("chat_completions" if model in chat else "responses"))
+                for model, row in directory.items()}
         check(set(rows) == set(bindings), "public_model_identity")
         deepseek = rows["deepseek-v4.1-flash-1017"]["token_limits"]
         check(deepseek["context_window_tokens"] == 1048576, "native_service_capacity_missing")
@@ -91,7 +102,7 @@ def main():
                       "minicpm_thinking_off")
                 check("medium" in reasoning["effort"]["reasoning"]["values"],
                       "minicpm_standard_effort_carrier")
-        policy = {"baseUrl": f"http://127.0.0.1:{port}", "protocols": ["responses"],
+        policy = {"baseUrl": f"http://127.0.0.1:{port}", "protocols": ["responses", "chat_completions"],
                   "contextWindow": 131072, "maxTokens": 2048, "timeoutSeconds": 5,
                   "modelOverrides": {"MiniCPM-V-4.7-1B": {"contextWindow": 200000},
                                      "glm-5.4": {"maxTokens": 48000}}}
@@ -104,7 +115,7 @@ def main():
             output = limits["max_output_tokens"] or override.get("maxTokens", policy["maxTokens"])
             image = any(
                 domain["placement"] == "user" and domain["source"] == "inline"
-                and domain["detail"] == "auto"
+                and domain["detail"] == ("omitted" if model in chat else "auto")
                 and domain["state"] in ("faithful", "approved_adaptation")
                 and domain.get("mime_types")
                 for domain in generation["input"]["image"]
@@ -127,6 +138,8 @@ def main():
                                           "input": ["text", "image"]}, "openrouter_glm_endpoint_limit_and_override")
         check(expected["minicpm5-15b-a2.5b"] == {"contextWindow": 512000, "maxTokens": 2048,
                                                "input": ["text"]}, "minicpm5_endpoint_output_unknown")
+        for model in expected:
+            expected[model]["api"] = "openai-completions" if model in chat else "openai-responses"
         private_json(root / "expected.json", expected)
         private_json(root / "policy.json", {"morphiecore": policy})
         env["PI_EXTENSIONS_CONFIG"] = str(root / "policy.json")
@@ -146,7 +159,7 @@ def main():
     with Pi(binary, env, root, "deepseek-v4.1-flash-1017", provider="morphiecore",
             extensions=[extension]) as client:
         available, _ = client.command("get_available_models")
-        actual = {model["id"]: {key: model[key] for key in ["contextWindow", "maxTokens", "input"]}
+        actual = {model["id"]: {key: model[key] for key in ["api", "contextWindow", "maxTokens", "input"]}
                   for model in available["models"]
                   if model["provider"] == "morphiecore"}
         check(actual == expected, "offline_native_store_restore")

@@ -18,9 +18,14 @@ fn interface_preference_uses_qualified_primary_native_contract_without_loss_rank
             .collect();
         let view = TextModelView::bind(&topology, &entries, 256 << 10).unwrap();
         let list: Value = serde_json::from_slice(&view.list).unwrap();
-        list["data"][0]["preferred_interface"].clone()
+        let model = &list["data"][0];
+        (
+            model["preferred_interface"].clone(),
+            model["upstream_protocols"].clone(),
+        )
     };
-    let preferred = inspect(vec![(ClientProtocol::Chat, entry.clone())]);
+    let (preferred, upstream) = inspect(vec![(ClientProtocol::Chat, entry.clone())]);
+    assert_eq!(upstream, json!(["chat_completions"]));
     assert_eq!(preferred["protocol"], "chat_completions");
     assert_eq!(preferred["state"], "assessed");
     assert_eq!(preferred["uniform"], true);
@@ -30,7 +35,8 @@ fn interface_preference_uses_qualified_primary_native_contract_without_loss_rank
     let mut mixed = entry.clone();
     mixed.policy.candidates = crate::topology::CandidatePolicy::SkipUnrepresentable;
     mixed.candidates.push(Arc::new(nonstreaming));
-    let preferred = inspect(vec![(ClientProtocol::Chat, mixed)]);
+    let (preferred, upstream) = inspect(vec![(ClientProtocol::Chat, mixed)]);
+    assert_eq!(upstream, json!(["chat_completions"]));
     assert_eq!(preferred["protocol"], "chat_completions");
     assert_eq!(preferred["uniform"], false);
     let mut second = entry.candidates[0].as_ref().clone();
@@ -40,11 +46,13 @@ fn interface_preference_uses_qualified_primary_native_contract_without_loss_rank
         .clone();
     second.endpoint.bound_replay_scope = entry.candidates[0].endpoint.bound_replay_scope.clone();
     entry.candidates.push(Arc::new(second));
-    let preferred = inspect(vec![(ClientProtocol::Chat, entry.clone())]);
+    let (preferred, upstream) = inspect(vec![(ClientProtocol::Chat, entry.clone())]);
+    assert_eq!(upstream, json!(["chat_completions", "responses"]));
     assert_eq!(preferred["protocol"], "chat_completions");
     assert_eq!(preferred["uniform"], false);
     entry.candidates.swap(0, 1);
-    let unassessed = inspect(vec![(ClientProtocol::Chat, entry.clone())]);
+    let (unassessed, reversed) = inspect(vec![(ClientProtocol::Chat, entry.clone())]);
+    assert_eq!(reversed, upstream, "candidate order is private");
     assert_eq!(unassessed["state"], "not_assessed");
     assert!(
         unassessed["protocol"].is_null(),
@@ -55,7 +63,7 @@ fn interface_preference_uses_qualified_primary_native_contract_without_loss_rank
         GenerationCodec::new(GenerationApi::Responses, Dialect::Standard, None),
         TargetContract::full(),
     );
-    let preferred = inspect(vec![
+    let (preferred, _) = inspect(vec![
         (ClientProtocol::Chat, entry.clone()),
         (ClientProtocol::Responses, responses),
     ]);
@@ -67,12 +75,12 @@ fn interface_preference_uses_qualified_primary_native_contract_without_loss_rank
         GenerationCodec::new(GenerationApi::Responses, Dialect::Standard, None),
         TargetContract::full(),
     );
+    let (unassessed, _) = inspect(vec![
+        (ClientProtocol::Chat, entry.clone()),
+        (ClientProtocol::Responses, unrelated),
+    ]);
     assert_eq!(
-        inspect(vec![
-            (ClientProtocol::Chat, entry.clone()),
-            (ClientProtocol::Responses, unrelated)
-        ])["state"],
-        "not_assessed",
+        unassessed["state"], "not_assessed",
         "another interface's candidate cannot qualify this primary"
     );
     entry.candidates.truncate(1);
@@ -80,10 +88,9 @@ fn interface_preference_uses_qualified_primary_native_contract_without_loss_rank
     candidate.endpoint = crate::topology::catalog::google_bindings()[0].endpoint();
     candidate.endpoint.bound_replay_scope = entry.candidates[0].endpoint.bound_replay_scope.clone();
     entry.candidates = vec![Arc::new(candidate)];
-    assert_eq!(
-        inspect(vec![(ClientProtocol::Chat, entry)])["state"],
-        "not_assessed"
-    );
+    let (unassessed, upstream) = inspect(vec![(ClientProtocol::Chat, entry)]);
+    assert_eq!(upstream, json!(["interactions"]));
+    assert_eq!(unassessed["state"], "not_assessed");
     let mut entry = gate.state.entries[&(ClientProtocol::Chat, "fixture-model".into())]
         .as_ref()
         .clone();
@@ -96,9 +103,10 @@ fn interface_preference_uses_qualified_primary_native_contract_without_loss_rank
         .dispositions
         .set_native(crate::semantic::task::generation::Feature::Tools, false);
     entry.candidates = vec![Arc::new(candidate)];
+    let (unassessed, upstream) = inspect(vec![(ClientProtocol::Chat, entry)]);
+    assert_eq!(upstream, json!(["chat_completions"]));
     assert_eq!(
-        inspect(vec![(ClientProtocol::Chat, entry)])["state"],
-        "not_assessed",
+        unassessed["state"], "not_assessed",
         "a native protocol alone does not qualify its default tool request"
     );
 }

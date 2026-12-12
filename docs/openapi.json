@@ -1032,6 +1032,7 @@
           "id",
           "name",
           "owned_by",
+          "upstream_protocols",
           "preferred_interface",
           "interfaces"
         ],
@@ -1047,8 +1048,14 @@
             "minLength": 1,
             "maxLength": 128
           },
+          "upstream_protocols": {
+            "description": "Sorted distinct protocol families of active upstream bindings, independent of client preflight. Not candidate order or a dispatch guarantee.",
+            "type": "array", "minItems": 1, "uniqueItems": true,
+            "items": {"$ref": "#/components/schemas/TextGenerationInterface/properties/protocol"}
+          },
           "preferred_interface": {"$ref": "#/components/schemas/PreferredTextInterface"},
           "interfaces": {
+            "description": "Downstream contracts keyed by protocol, not by position. Clients should ignore additional interfaces they do not use.",
             "type": "array",
             "minItems": 1,
             "maxItems": 4,
