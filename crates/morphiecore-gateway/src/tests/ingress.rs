@@ -443,6 +443,71 @@ async fn diagnostics_correlate_auth_rejection_without_capturing_unauthenticated_
     assert!(text.contains("client_response"));
 }
 #[tokio::test]
+async fn private_capture_respects_resource_namespaces_and_edit_format() {
+    for (path, media, status, captured) in [
+        ("/v1/files", "application/json", 405, false),
+        ("/v1/files/id", "application/json", 405, false),
+        ("/v1/files/id/unknown", "application/json", 404, false),
+        (
+            "/v1/morphiecore/videos/id/content",
+            "application/json",
+            405,
+            false,
+        ),
+        (
+            "/v1/morphiecore/videos/id/unknown",
+            "application/json",
+            404,
+            false,
+        ),
+        (
+            "/v1/images/edits",
+            "application/json; charset=utf-8",
+            405,
+            false,
+        ),
+        (
+            "/v1/images/edits",
+            "multipart/form-data; boundary=x",
+            405,
+            true,
+        ),
+        ("/v1/files-other", "application/json", 404, true),
+    ] {
+        let (sink, exporter) = crate::diagnostics::Sink::memory_at(crate::LogLevel::Warn);
+        let mut gate = gateway(Limits::default());
+        let state = Arc::get_mut(&mut gate.state).unwrap();
+        state.diagnostics = Some(sink);
+        state.capture = Some(crate::capture::Sink::new(16 << 10));
+        let response = gate
+            .router()
+            .oneshot(
+                HttpRequest::builder()
+                    .method("PUT")
+                    .uri(path)
+                    .header("x-api-key", KEY)
+                    .header("content-type", media)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let logs = exporter.logs();
+        assert!(!logs.is_empty());
+        assert_eq!(
+            logs.iter()
+                .any(|log| log["name"] == "gateway.failure.response"),
+            captured,
+            "{path} {media}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn authenticated_agent_is_fixed_before_optional_capture() {
     use crate::ingress::{
         auth::{Auth, AuthenticatedAgent},
@@ -541,17 +606,15 @@ async fn authentication_runs_before_any_body_poll() {
         assert_eq!(body["type"], "error");
         assert_eq!(body["error"]["type"], kind);
     }
-    let app = Router::new()
-        .fallback(|| async {
-            panic!("unauthenticated handler ran");
-            #[allow(unreachable_code)]
-            StatusCode::OK
-        })
-        .layer(middleware::from_fn_with_state(
-            gate.state.clone(),
-            authenticate,
-        ));
-    for path in ["/v1/chat/completions", "/v1/responses", "/v1/messages"] {
+    let app = gate.router();
+    for path in [
+        "/v1/chat/completions",
+        "/v1/responses",
+        "/v1/messages",
+        "/v1/messages/unknown",
+        "/typesafe/v1/systemone",
+        "/typesafe/v1/unknown",
+    ] {
         let forbidden = futures_util::stream::poll_fn(
             |_| -> std::task::Poll<Option<Result<bytes::Bytes, std::io::Error>>> {
                 panic!("unauthenticated body was polled")
@@ -561,6 +624,7 @@ async fn authentication_runs_before_any_body_poll() {
             .clone()
             .oneshot(
                 HttpRequest::builder()
+                    .method("POST")
                     .uri(path)
                     .body(axum::body::Body::from_stream(forbidden))
                     .unwrap(),
@@ -573,9 +637,11 @@ async fn authentication_runs_before_any_body_poll() {
             .await
             .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        if path == "/v1/messages" {
+        if path.starts_with("/v1/messages") {
             assert_eq!(body["type"], "error");
             assert_eq!(body["error"]["type"], "authentication_error");
+        } else if path.starts_with("/typesafe/") {
+            assert!(body["detail"].is_string());
         } else {
             assert_eq!(body["error"]["code"], "unauthorized");
         }

@@ -21,26 +21,6 @@ impl Emitted {
         self.0.load(Ordering::Relaxed)
     }
 }
-pub(super) fn operation(path: &str) -> &'static str {
-    match path {
-        "/v1/chat/completions" => "chat",
-        "/v1/responses" => "responses",
-        "/v1/messages" => "messages",
-        path if path == "/v1/interactions" || path.starts_with("/v1/interactions/") => {
-            "interactions"
-        }
-        "/v1/embeddings" => "embeddings",
-        "/v1/decisions" | "/typesafe/v1/systemone" => "decision",
-        "/v1/images/generations" | "/v1/images/edits" => "images",
-        "/v1/audio/speech" => "speech",
-        "/v1/audio/transcriptions" => "transcription",
-        path if path == "/v1/files" || path.starts_with("/v1/files/") => "files",
-        path if path == "/v1/morphiecore/videos" || path.starts_with("/v1/morphiecore/videos/") => {
-            "video"
-        }
-        _ => "other",
-    }
-}
 #[derive(Clone, Copy, Default, strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub(super) enum Stage {
@@ -134,7 +114,10 @@ impl Trace {
             .get::<tokio_util::task::TaskTracker>()
             .cloned();
         trace.emitted = request.extensions().get::<Emitted>().cloned();
-        trace.request.operation = operation(request.uri().path());
+        trace.request.operation = request
+            .extensions()
+            .get::<crate::ingress::http::Policy>()
+            .map_or("other", |policy| policy.0);
         trace
             .operation_span
             .record("morphiecore.operation", trace.request.operation);

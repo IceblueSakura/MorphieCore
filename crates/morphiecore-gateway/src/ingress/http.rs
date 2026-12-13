@@ -3,6 +3,8 @@ use crate::{
     ApiError, Gateway, Runtime, diagnostics::Trace, generation::exchange, ingress::admission,
     protocol::ClientProtocol,
 };
+use Capture::{Eligible, Excluded, ImageEdit};
+use Family::{Interactions, Messages, OpenAi, SystemOne};
 use axum::{
     Router,
     extract::{Request, State},
@@ -15,48 +17,114 @@ use std::{future::Future, sync::Arc, time::Duration};
 use tokio::net::TcpListener;
 use tracing::{Instrument, instrument::WithSubscriber};
 
+#[derive(Clone, Copy)]
+enum Family {
+    OpenAi,
+    Messages,
+    Interactions,
+    SystemOne,
+}
+impl Family {
+    fn error(self, error: ApiError) -> Response {
+        match self {
+            OpenAi => error.into_response(),
+            Messages => error.into_messages_response(),
+            Interactions => error.into_interactions_response(),
+            SystemOne => error.into_system_one_response(),
+        }
+    }
+}
+#[derive(Clone, Copy)]
+enum Capture {
+    Eligible,
+    Excluded,
+    ImageEdit,
+}
+#[derive(Clone, Copy)]
+pub(crate) struct Policy(pub &'static str, Family, Capture);
+const OTHER: Policy = Policy("other", OpenAi, Eligible);
+const SYSTEM_ONE: Policy = Policy("other", SystemOne, Eligible);
+const INTERACTIONS: Policy = Policy("interactions", Interactions, Eligible);
+const FILES: Policy = Policy("files", OpenAi, Excluded);
+const VIDEO: Policy = Policy("video", OpenAi, Excluded);
+
+// Unknown descendants inherit the namespace's error and privacy boundaries.
+fn fallback_policy(path: &str) -> Policy {
+    match path {
+        p if p.starts_with("/v1/messages/") => Policy("other", Messages, Eligible),
+        p if p.starts_with("/typesafe/v1/") => SYSTEM_ONE,
+        p if p.starts_with("/v1/interactions/") => INTERACTIONS,
+        p if p.starts_with("/v1/files/") => FILES,
+        p if p.starts_with("/v1/morphiecore/videos/") => VIDEO,
+        _ => OTHER,
+    }
+}
+
 // The same declarations register handlers and expose explicit methods to the
 // OpenAPI parity test. Axum's implicit HEAD and fallbacks are not operations.
 macro_rules! public_routes {
     ($consume:ident) => {
         $consume! {
-            "/v1/morphiecore/capabilities" => get(crate::ingress::capabilities::retrieve);
-            "/v1/models" => get(crate::ingress::models::list);
-            "/typesafe/v1/models" => get(crate::ingress::models::list_system_one);
-            "/v1/morphiecore/models" => get(crate::ingress::discovery::list);
-            "/v1/morphiecore/models/{model}" => get(crate::ingress::discovery::retrieve);
-            "/v1/models/{model}" => get(crate::ingress::models::retrieve), delete(crate::ingress::models::delete);
-            "/v1/chat/completions" => post(chat);
-            "/v1/responses" => post(responses);
-            "/v1/responses/{response_id}" => get(reject_stateful), delete(reject_stateful);
-            "/v1/responses/{response_id}/input_items" => get(reject_stateful);
-            "/v1/messages" => post(messages);
-            "/v1/interactions" => post(interactions);
-            "/v1/interactions/{id}" => get(reject_interactions_stateful), delete(reject_interactions_stateful);
-            "/v1/interactions/{id}/cancel" => post(reject_interactions_stateful);
-            "/v1/decisions" => post(crate::tasks::decisions::openai);
-            "/typesafe/v1/systemone" => post(crate::tasks::decisions::system_one);
-            "/v1/embeddings" => post(crate::tasks::embeddings::handle);
-            "/v1/images/generations" => post(crate::tasks::images::handle);
-            "/v1/images/edits" => post(crate::tasks::images::handle_edit);
-            "/v1/audio/speech" => post(crate::tasks::speech::handle);
-            "/v1/audio/transcriptions" => post(crate::tasks::transcription::handle);
-            "/v1/morphiecore/videos" => post(crate::tasks::video::submit);
-            "/v1/morphiecore/videos/{id}" => get(crate::tasks::video::status);
-            "/v1/morphiecore/videos/{id}/content" => get(crate::tasks::video::content);
-            "/v1/files" => post(crate::tasks::files::create);
-            "/v1/files/{id}" => get(crate::tasks::files::get), delete(crate::tasks::files::delete);
+            "/v1/morphiecore/capabilities" => OTHER; get(crate::ingress::capabilities::retrieve);
+            "/v1/models" => OTHER; get(crate::ingress::models::list);
+            "/typesafe/v1/models" => SYSTEM_ONE; get(crate::ingress::models::list_system_one);
+            "/v1/morphiecore/models" => OTHER; get(crate::ingress::discovery::list);
+            "/v1/morphiecore/models/{model}" => OTHER; get(crate::ingress::discovery::retrieve);
+            "/v1/models/{model}" => OTHER; get(crate::ingress::models::retrieve), delete(crate::ingress::models::delete);
+            "/v1/chat/completions" => Policy("chat", OpenAi, Eligible); post(chat);
+            "/v1/responses" => Policy("responses", OpenAi, Eligible); post(responses);
+            "/v1/responses/{response_id}" => OTHER; get(reject_stateful), delete(reject_stateful);
+            "/v1/responses/{response_id}/input_items" => OTHER; get(reject_stateful);
+            "/v1/messages" => Policy("messages", Messages, Eligible); post(messages);
+            "/v1/interactions" => INTERACTIONS; post(interactions);
+            "/v1/interactions/{id}" => INTERACTIONS; get(reject_interactions_stateful), delete(reject_interactions_stateful);
+            "/v1/interactions/{id}/cancel" => INTERACTIONS; post(reject_interactions_stateful);
+            "/v1/decisions" => Policy("decision", OpenAi, Eligible); post(crate::tasks::decisions::openai);
+            "/typesafe/v1/systemone" => Policy("decision", SystemOne, Eligible); post(crate::tasks::decisions::system_one);
+            "/v1/embeddings" => Policy("embeddings", OpenAi, Eligible); post(crate::tasks::embeddings::handle);
+            "/v1/images/generations" => Policy("images", OpenAi, Eligible); post(crate::tasks::images::handle);
+            "/v1/images/edits" => Policy("images", OpenAi, ImageEdit); post(crate::tasks::images::handle_edit);
+            "/v1/audio/speech" => Policy("speech", OpenAi, Eligible); post(crate::tasks::speech::handle);
+            "/v1/audio/transcriptions" => Policy("transcription", OpenAi, Eligible); post(crate::tasks::transcription::handle);
+            "/v1/morphiecore/videos" => VIDEO; post(crate::tasks::video::submit);
+            "/v1/morphiecore/videos/{id}" => VIDEO; get(crate::tasks::video::status);
+            "/v1/morphiecore/videos/{id}/content" => VIDEO; get(crate::tasks::video::content);
+            "/v1/files" => FILES; post(crate::tasks::files::create);
+            "/v1/files/{id}" => FILES; get(crate::tasks::files::get), delete(crate::tasks::files::delete);
         }
     };
 }
 
-fn routes() -> Router<Arc<Runtime>> {
+fn routes(state: Arc<Runtime>) -> Router {
+    let auth = middleware::from_fn_with_state(state.clone(), authenticate);
+    let fallback = Router::new()
+        .fallback(|uri: axum::http::Uri| async move {
+            let Policy(_, family, _) = fallback_policy(uri.path());
+            family.error(ApiError::new(
+                StatusCode::NOT_FOUND,
+                crate::error::ErrorKind::NotFound,
+            ))
+        })
+        .layer(auth.clone());
+    // Axum applies layers outside-in, last added first. Install the policy
+    // before authentication for every method, including the 405 fallback.
     macro_rules! register {
-        ($($path:literal => $($method:ident($handler:path)),+;)+) => {
-            Router::new()$(.route($path, MethodRouter::new()$(.$method($handler))+))+
+        ($($path:literal => $policy:expr; $($method:ident($handler:path)),+;)+) => {
+            fallback$(.route($path, MethodRouter::new()$(.$method($handler))+
+                .fallback(method_not_allowed)
+                .layer::<_, std::convert::Infallible>(auth.clone())
+                .layer(axum::Extension($policy))))+
         };
     }
-    public_routes!(register)
+    public_routes!(register).with_state(state)
+}
+async fn method_not_allowed(
+    axum::Extension(Policy(_, family, _)): axum::Extension<Policy>,
+) -> Response {
+    family.error(ApiError::new(
+        StatusCode::METHOD_NOT_ALLOWED,
+        crate::error::ErrorKind::MethodNotAllowed,
+    ))
 }
 
 #[test]
@@ -64,7 +132,7 @@ fn public_routes_match_openapi_in_both_directions() {
     use std::collections::BTreeSet;
 
     macro_rules! explicit_operations {
-        ($($path:literal => $($method:ident($handler:path)),+;)+) => {
+        ($($path:literal => $policy:expr; $($method:ident($handler:path)),+;)+) => {
             [$($(($path, stringify!($method)),)+)+]
         };
     }
@@ -93,27 +161,7 @@ fn public_routes_match_openapi_in_both_directions() {
 impl Gateway {
     /// Embedding callers own listener security; `serve` enforces loopback itself.
     pub fn router(&self) -> Router {
-        routes()
-            .fallback(|uri: axum::http::Uri| async move {
-                ingress_error(
-                    uri.path(),
-                    ApiError::new(StatusCode::NOT_FOUND, crate::error::ErrorKind::NotFound),
-                )
-            })
-            .method_not_allowed_fallback(|uri: axum::http::Uri| async move {
-                ingress_error(
-                    uri.path(),
-                    ApiError::new(
-                        StatusCode::METHOD_NOT_ALLOWED,
-                        crate::error::ErrorKind::MethodNotAllowed,
-                    ),
-                )
-            })
-            .layer(middleware::from_fn_with_state(
-                self.state.clone(),
-                authenticate,
-            ))
-            .with_state(self.state.clone())
+        routes(self.state.clone())
     }
     pub fn shutdown(&self) {
         self.state.shutdown.cancel();
@@ -238,17 +286,6 @@ pub(crate) async fn serve_connections(
         connections.wait().await;
     }
 }
-fn ingress_error(path: &str, error: ApiError) -> Response {
-    if path == "/v1/messages" || path.starts_with("/v1/messages/") {
-        error.into_messages_response()
-    } else if path == "/v1/interactions" || path.starts_with("/v1/interactions/") {
-        error.into_interactions_response()
-    } else if path.starts_with("/typesafe/v1/") {
-        error.into_system_one_response()
-    } else {
-        error.into_response()
-    }
-}
 /// Keep experimental resource handlers unreachable after ingress authentication.
 async fn reject_stateful() -> Response {
     ApiError::stateful_disabled().into_response()
@@ -262,36 +299,43 @@ pub(crate) async fn authenticate(
     mut request: Request,
     next: Next,
 ) -> Response {
+    let policy = request
+        .extensions()
+        .get::<Policy>()
+        .copied()
+        .unwrap_or_else(|| fallback_policy(request.uri().path()));
     let request_id = state.request_ids.next();
     request.extensions_mut().insert(state.request_tasks.clone());
     if let Some(id) = &request_id {
         request.extensions_mut().insert(id.clone());
     }
     let Some(sink) = &state.diagnostics else {
-        return authenticated(state, request, next).await;
+        return authenticated(state, request, next, policy).await;
     };
     let observation = crate::diagnostics::request::RequestTrace::new(
         sink,
-        crate::diagnostics::operation(request.uri().path()),
+        policy.0,
         request_id.as_ref().map(|id| id.0.as_ref()),
     );
-    let response = authenticated(state.clone(), request, next)
+    let response = authenticated(state.clone(), request, next, policy)
         .instrument(observation.span())
         .with_subscriber(sink.dispatch())
         .await;
     observation.response(response)
 }
-async fn authenticated(state: Arc<Runtime>, mut request: Request, next: Next) -> Response {
+async fn authenticated(
+    state: Arc<Runtime>,
+    mut request: Request,
+    next: Next,
+    Policy(operation, family, capture_policy): Policy,
+) -> Response {
     let Some(agent) = state.auth.authenticate(request.headers()) else {
         tracing::warn!(name: "gateway.auth.rejected", target: "morphiecore.request",
             { error.type = "gateway.unauthorized" }, "authentication rejected");
-        return ingress_error(
-            request.uri().path(),
-            ApiError::new(
-                StatusCode::UNAUTHORIZED,
-                crate::error::ErrorKind::Unauthorized,
-            ),
-        );
+        return family.error(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            crate::error::ErrorKind::Unauthorized,
+        ));
     };
     request.extensions_mut().insert(agent.clone());
     let Some(diagnostics) = &state.diagnostics else {
@@ -303,14 +347,14 @@ async fn authenticated(state: Arc<Runtime>, mut request: Request, next: Next) ->
         .cloned();
     let emitted = crate::diagnostics::Emitted::default();
     request.extensions_mut().insert(emitted.clone());
-    let operation = crate::diagnostics::operation(request.uri().path());
-    // These operations carry private resource IDs, signed URLs or file bytes.
-    let file_edit = request.uri().path() == "/v1/images/edits"
-        && crate::tasks::images::json_edit(request.headers());
     let capture = state
         .capture
         .as_ref()
-        .filter(|_| !matches!(operation, "video" | "files") && !file_edit)
+        .filter(|_| match capture_policy {
+            Eligible => true,
+            Excluded => false,
+            ImageEdit => !crate::tasks::images::json_edit(request.headers()),
+        })
         .map(|sink| sink.exchange());
     use crate::capture::Boundary;
     if let Some(capture) = &capture {
