@@ -204,7 +204,12 @@ impl Bootstrap {
         let explanation = serde_json::json!({
             "valid":true,"version":1,
             "routing":configuration.routing,"oauth":configuration.oauth,
-            "delivery":configuration.delivery,"resources":configuration.resources,
+            "delivery":{
+                "exchange_timeout_ms":configuration.delivery.exchange_timeout_ms,
+                "delta_coalescing":configuration.delivery.delta_coalescing,
+                "ffmpeg_configured":configuration.delivery.ffmpeg.is_some()
+            },
+            "resources":configuration.resources,
             "proxy_source":if proxy.is_some() {"cli"} else if configuration.proxy.is_some() {"config"} else {"environment"},
             "diagnostics_enabled":configuration.diagnostics.is_some(),
             "files_enabled": configuration.files.is_some(),

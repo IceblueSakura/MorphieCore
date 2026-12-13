@@ -449,7 +449,11 @@ async fn read_only_validation_checks_observation_configuration_without_creating_
     let store = root.join("credentials");
     super::Bootstrap::validate(&root.join("gateway.json"), Some(&store), None).unwrap();
     let file = "private-diagnostics.jsonl";
-    let mut config = json!({"version":1,"auth_file":"auth.json","diagnostics":{"log_file":file,"private_bodies":true}});
+    let ffmpeg = root.join("private-ffmpeg-marker");
+    super::test_support::write_private(&ffmpeg, b"");
+    let mut config = json!({"version":1,"auth_file":"auth.json",
+        "delivery":{"ffmpeg":ffmpeg,"exchange_timeout_ms":42000,"delta_coalescing":null},
+        "diagnostics":{"log_file":file,"private_bodies":true}});
     super::test_support::write_private(
         &root.join("gateway.json"),
         &serde_json::to_vec(&config).unwrap(),
@@ -458,6 +462,13 @@ async fn read_only_validation_checks_observation_configuration_without_creating_
     let explanation =
         super::Bootstrap::explain(&root.join("gateway.json"), Some(&store), None).unwrap();
     assert!(!explanation.to_string().contains(file));
+    assert!(!explanation.to_string().contains("private-ffmpeg-marker"));
+    assert_eq!(
+        explanation["delivery"],
+        json!({
+            "ffmpeg_configured":true,"exchange_timeout_ms":42000,"delta_coalescing":null
+        })
+    );
     assert!(!root.join(file).exists());
     for invalid in [
         json!({"log_file":""}),

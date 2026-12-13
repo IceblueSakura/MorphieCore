@@ -91,7 +91,7 @@ impl Default for OAuth {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Delivery {
     pub exchange_timeout_ms: u64,

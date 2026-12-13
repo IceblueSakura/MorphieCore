@@ -118,7 +118,7 @@ morphiecore --config "$ROOT/gateway.json" --validate
 morphiecore --config "$ROOT/gateway.json" --explain --json
 ```
 
-`--explain` uses the production loader (requiring valid local credentials) and prints safe resolved configuration without echoing keys, aliases, private paths, custom upstream model strings, or target URLs.
+`--explain` uses the production loader (requiring valid local credentials) and prints safe resolved configuration without echoing keys, aliases, private paths, custom upstream model strings, or target URLs. `delivery.ffmpeg_configured` reports whether an executable path was configured, not whether a conversion has been tested.
 
 ### Agent API keys
 
