@@ -11,6 +11,7 @@ use morphiecore::{
 };
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -188,16 +189,44 @@ fn kind_name(kind: CredentialKind) -> &'static str {
         CredentialKind::OAuth(_) => "oauth",
     }
 }
-fn key_status(provider: &str, account: &Account, status: ApiKeyStatus) -> Value {
+fn key_status(provider: &str, account: &Account, status: &ApiKeyStatus) -> Value {
     json!({"provider":provider,"account":account.name,"enabled":account.enabled,"kind":"api_key",
         "state":status.state,"revision":status.revision,"generation":status.generation,"recovery_required":status.recovery_required})
 }
-fn oauth_status(provider: &str, account: &Account, status: AccountStatus) -> Value {
+fn oauth_status(provider: &str, account: &Account, status: &AccountStatus) -> Value {
     json!({"provider":provider,"account":account.name,"enabled":account.enabled,"kind":"oauth",
         "state":status.state,"access":status.access,"revision":status.revision,"generation":status.generation,
         "expires_at":status.expires_at,"renewal_pending":status.renewal_pending,"login_pending":status.login_pending,
         "plan_usage_enabled":status.plan_usage_enabled,"recovery_required":status.recovery_required})
 }
+/// Join one store snapshot to declarations; aliases may be shared and are never reported.
+fn configured_statuses<T>(
+    definition: &ProviderDefinition,
+    accounts: &[Account],
+    records: &[T],
+    alias: fn(&T) -> &str,
+    describe: fn(&str, &Account, &T) -> Value,
+) -> Vec<Value> {
+    let provider = definition.id.as_str();
+    let by_alias: BTreeMap<_, _> = records
+        .iter()
+        .map(|record| (alias(record), record))
+        .collect();
+    accounts
+        .iter()
+        .map(
+            |account| match by_alias.get(account.credential.alias.as_str()) {
+                Some(record) => describe(provider, account, record),
+                None => json!({
+                    "provider":provider,"account":account.name,"enabled":account.enabled,
+                    "kind":kind_name(definition.auth.kind()),
+                    "state":"unprovisioned","access":"unavailable"
+                }),
+            },
+        )
+        .collect()
+}
+
 async fn execute(options: Options) -> Result<Value, Error> {
     let path = match options.accounts {
         Some(path) => path,
@@ -251,28 +280,22 @@ async fn execute(options: Options) -> Result<Value, Error> {
                 }
                 let definition =
                     catalog::get(id).ok_or_else(|| AccountError::Provider(id.clone()))?;
-                for account in &configured.accounts {
-                    let alias = &account.credential.alias;
-                    let status = match definition.auth.kind() {
-                        CredentialKind::ApiKey => manager
-                            .list_api_keys(Some(id))?
-                            .into_iter()
-                            .find(|s| &s.alias == alias)
-                            .map(|s| key_status(id, account, s)),
-                        CredentialKind::OAuth(profile) => manager
-                            .list(Some(profile))?
-                            .into_iter()
-                            .find(|s| &s.account == alias)
-                            .map(|s| oauth_status(id, account, s)),
-                    };
-                    statuses.push(status.unwrap_or_else(|| {
-                        json!({
-                            "provider":id,"account":account.name,"enabled":account.enabled,
-                            "kind":kind_name(definition.auth.kind()),
-                            "state":"unprovisioned","access":"unavailable"
-                        })
-                    }));
-                }
+                statuses.extend(match definition.auth.kind() {
+                    CredentialKind::ApiKey => configured_statuses(
+                        definition,
+                        &configured.accounts,
+                        &manager.list_api_keys(Some(id))?,
+                        |status| &status.alias,
+                        key_status,
+                    ),
+                    CredentialKind::OAuth(profile) => configured_statuses(
+                        definition,
+                        &configured.accounts,
+                        &manager.list(Some(profile))?,
+                        |status| &status.account,
+                        oauth_status,
+                    ),
+                });
             }
             Ok(json!({"accounts":statuses}))
         }
@@ -315,7 +338,7 @@ async fn execute(options: Options) -> Result<Value, Error> {
                     manager.remove_api_key(&provider, alias, revision)?
                 }
             };
-            Ok(key_status(&provider, account, status))
+            Ok(key_status(&provider, account, &status))
         }
         Command::Login(login) => {
             let (definition, account) =
@@ -365,7 +388,7 @@ async fn execute(options: Options) -> Result<Value, Error> {
                     operation.await?
                 }
             };
-            Ok(oauth_status(&login.selected.provider, account, status))
+            Ok(oauth_status(&login.selected.provider, account, &status))
         }
         Command::Refresh(selected) => {
             let (definition, account) = accounts.account(&selected.provider, &selected.account)?;
@@ -373,7 +396,7 @@ async fn execute(options: Options) -> Result<Value, Error> {
             let manager =
                 CredentialManager::new(root, builtin_drivers(selected.proxy.as_deref())?)?;
             let status = manager.refresh(profile, alias).await?;
-            Ok(oauth_status(&selected.provider, account, status))
+            Ok(oauth_status(&selected.provider, account, &status))
         }
         Command::Logout { selected, revoke } => {
             let (definition, account) = accounts.account(&selected.provider, &selected.account)?;
@@ -399,7 +422,7 @@ async fn execute(options: Options) -> Result<Value, Error> {
             Ok(oauth_status(
                 &selected.provider,
                 account,
-                manager.remove_account(profile, alias, revision)?,
+                &manager.remove_account(profile, alias, revision)?,
             ))
         }
     }
@@ -567,7 +590,8 @@ mod tests {
         let mut file = tempfile::NamedTempFile::new_in(directory.path()).unwrap();
         write!(file,"{}",json!({"version":1,"providers":{"openai":{"accounts":[
             {"name":"primary","enabled":true,"credential":{"alias":"private-locator"}},
-            {"name":"backup","enabled":true,"credential":{"alias":"private-unprovisioned-locator"}}
+            {"name":"backup","enabled":true,"credential":{"alias":"private-unprovisioned-locator"}},
+            {"name":"archived","enabled":false,"credential":{"alias":"private-locator"}}
         ]}}})).unwrap();
         let options = Options::try_parse_from([
             "auth",
@@ -584,6 +608,9 @@ mod tests {
         assert_eq!(status["accounts"][0]["revision"], 1);
         assert_eq!(status["accounts"][1]["account"], "backup");
         assert_eq!(status["accounts"][1]["state"], "unprovisioned");
+        assert_eq!(status["accounts"][2]["account"], "archived");
+        assert_eq!(status["accounts"][2]["enabled"], false);
+        assert_eq!(status["accounts"][2]["revision"], 1);
         for private in [
             "private-locator",
             "private-unprovisioned-locator",
