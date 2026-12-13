@@ -97,7 +97,7 @@ All baseline inputs and authorities are synthetic. Credential/auth isolation, tr
 
 ### Bounded handoff check
 
-The [Handoff model](../tests/formal/handoff/Handoff.tla) checks one queued success frame against one worker cancellation in [body.rs](../crates/morphiecore-gateway/src/body.rs). Publication is already frozen. Local acknowledgement is not network receipt or [final settlement](architecture/runtime-and-routing.md#streaming-and-delivery). The ordinary build needs no Java.
+The [Handoff model](../tests/formal/handoff/Handoff.tla) checks queueing and accepting one success frame against one worker cancellation in [body.rs](../crates/morphiecore-gateway/src/body.rs). Publication is already frozen. Local acknowledgement is not network receipt or [final settlement](architecture/runtime-and-routing.md#streaming-and-delivery). The ordinary build needs no Java.
 
 From the project root, use the dedicated shell and keep TLC state and generated graphs outside the checkout:
 
@@ -112,7 +112,7 @@ nix develop .#formal --command bash -ec '
 '
 ```
 
-Check both terminal paths in the graph: `Check → Ack → Cancel` preserves acceptance; `Cancel → Check` rejects the frame. For a negative control, in the disposable copy only, remove the `reader # "HoldingLock"` guard from `Cancel`. Running `tlc Handoff.tla` there must violate `NoDoubleWin` via `Check → Cancel → Ack`.
+Check the graph: `Cancel` before `Queue` prevents queueing, `Queue → Cancel → Check` rejects the frame, and `Queue → Check → Ack → Cancel` preserves acceptance. In separate disposable copies, remove the `frame = "Open"` guard from `Queue` or the `reader # "HoldingLock"` guard from `Cancel`. Running `tlc Handoff.tla` must violate `NoDoubleWin` via `Cancel → Queue → Check → Ack` or `Queue → Check → Cancel → Ack`, respectively.
 
 When covered code changes, compare all writers and lock boundaries against the model's sync commit. Run the original model first, update it to match the code, and replay unexpected counterexamples against Rust. Keep feasible failures as regression tests. Advance the sync commit only after checking both winners, the negative control and the corresponding [revocation](../crates/morphiecore-gateway/src/body/tests.rs) and [acceptance](../crates/morphiecore-gateway/src/tests/affinity.rs) tests. A passing model covers only its stated bounds.
 

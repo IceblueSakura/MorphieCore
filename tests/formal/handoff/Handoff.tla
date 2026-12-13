@@ -1,5 +1,5 @@
 ------------------------------ MODULE Handoff ------------------------------
-\* Sync commit: ec7e463690a148d5ebc8f68a51ae92b1c7c4d29f
+\* Sync commit: 349960e1706a23b9982932b8735f12019509b689
 \* crates/morphiecore-gateway/src/body.rs
 \* One final success chunk, one Output::poll_next and one worker cancellation
 \* (deadline or shutdown in respond_producer). The oneshot receiver is live
@@ -9,11 +9,18 @@
 VARIABLES frame, reader, cancel
 vars == <<frame, reader, cancel>>
 
-\* send_chunk froze publication before queueing. Output has the chunk, but
-\* the reader has not taken the handoff mutex or acknowledged any final bytes.
-Init == /\ frame = "Queued"
-        /\ reader = "Ready"
+\* A prefix already froze publication. The producer may still run after
+\* cancellation to frame an error (error delivery itself is not modeled).
+Init == /\ frame = "Open"
+        /\ reader = "Waiting"
         /\ cancel = "Pending"
+
+\* send_chunk checks and reserves the final slot under the handoff mutex.
+Queue == /\ reader = "Waiting"
+         /\ frame = "Open"
+         /\ frame' = "Queued"
+         /\ reader' = "Ready"
+         /\ UNCHANGED cancel
 
 \* Output::poll_next checks for revocation under the handoff mutex.
 Check == /\ reader = "Ready"
@@ -32,14 +39,16 @@ Ack == /\ reader = "HoldingLock"
 Cancel == /\ cancel = "Pending"
           /\ reader # "HoldingLock"
           /\ cancel' = IF frame = "Accepted" THEN "Lost" ELSE "Won"
-          /\ frame' = IF frame = "Accepted" THEN frame ELSE "Revoked"
+          /\ frame' = CASE frame = "Accepted" -> frame
+                        [] frame = "Open" -> "ErrorOnly"
+                        [] OTHER -> "Revoked"
           /\ UNCHANGED reader
 
-Done == /\ reader \in {"HandedOff", "Rejected"}
+Done == /\ (reader \in {"HandedOff", "Rejected"} \/ frame = "ErrorOnly")
         /\ cancel # "Pending"
         /\ UNCHANGED vars
 
-Next == Check \/ Ack \/ Cancel \/ Done
+Next == Queue \/ Check \/ Ack \/ Cancel \/ Done
 
 NoDoubleWin == ~(cancel = "Won" /\ reader = "HandedOff")
 AcceptedIsFinal == reader = "HandedOff" => frame = "Accepted"
