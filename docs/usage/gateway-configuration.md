@@ -120,6 +120,8 @@ morphiecore --config "$ROOT/gateway.json" --explain --json
 
 `--explain` uses the production loader (requiring valid local credentials) and prints safe resolved configuration without echoing keys, aliases, private paths, custom upstream model strings, or target URLs. `delivery.ffmpeg_configured` reports whether an executable path was configured, not whether a conversion has been tested.
 
+In `--catalog` and `--explain`, distinguish tasks by `task`, not by model name alone. For Generation candidates, `protocol` describes the upstream binding, not the set of public client interfaces. For Decisions it describes the selected client API; `upstream_protocol` identifies a differing target. Neither field is a `morphiecore-upstream probe` argument.
+
 ### Agent API keys
 
 `auth.json` has one versioned schema. Start from [`auth.example.json`](../../config/auth.example.json) and replace its invalid key placeholders.

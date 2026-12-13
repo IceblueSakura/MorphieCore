@@ -395,9 +395,9 @@ impl Models {
                         }
                     }
                     endpoint.validate().map_err(|_| invalid())?;
-                    let mut described = super::inspection::endpoint(&endpoint);
+                    let mut described = super::inspection::endpoint(&endpoint, &candidate.binding);
+                    described["task"] = serde_json::json!("generation");
                     described["model"] = serde_json::json!(label);
-                    described["binding"] = serde_json::json!(candidate.binding);
                     described["account"] = serde_json::json!(account.name);
                     described["enabled"] = serde_json::json!(account.enabled);
                     described["output_default_source"] =
@@ -461,13 +461,7 @@ impl Models {
             {
                 return Err(StartupError::Binding);
             }
-            let mut described = super::inspection::task(
-                &label,
-                binding.provider,
-                binding.id,
-                &route.execution,
-                "decision",
-            );
+            let mut described = super::inspection::decision(binding, &route);
             described["account"] = serde_json::json!(config.account);
             explanation.push(described);
             entries.decisions.push(DecisionEntry { model: label });

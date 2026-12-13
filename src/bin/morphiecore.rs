@@ -145,6 +145,7 @@ fn report(
                     "resources",
                     "providers",
                     "proxy_source",
+                    "files_enabled",
                     "diagnostics_enabled",
                     "diagnostics",
                 ] {

@@ -147,6 +147,44 @@ fn account_failures_locate_records_without_echoing_names_or_aliases() {
 }
 
 #[test]
+fn inspection_distinguishes_shared_model_names_and_cross_protocol_decisions() {
+    let boot = Fixture::new(
+        service(),
+        json!({
+            "models":{"gpt-6-luna":{"candidates":[{"binding":"openai-luna-responses"}]}},
+            "decisions":{
+                "gpt-6-luna":{"account":"platform"},
+                "gemini-decision-1":{"account":"google"}
+            }
+        }),
+        &[
+            ("openai", "platform", "synthetic-platform"),
+            ("google", "google", "synthetic-google"),
+        ],
+    )
+    .unwrap();
+    let selections = boot.explanation["selections"].as_array().unwrap();
+    let generation = selections
+        .iter()
+        .find(|row| row["task"] == "generation")
+        .unwrap();
+    assert_eq!(generation["binding"], "openai-luna-responses");
+    assert_eq!(generation["protocol"], "OpenAiResponses");
+    let catalog = crate::startup::inspection::catalog().unwrap();
+    for rows in [selections, catalog["models"].as_array().unwrap()] {
+        let decision = |model: &str| {
+            rows.iter()
+                .find(|row| row["model"] == model && row["task"] == "decision")
+                .unwrap()
+        };
+        assert_eq!(decision("gpt-6-luna")["protocol"], "openai_decisions");
+        let gemini = decision("gemini-decision-1");
+        assert_eq!(gemini["protocol"], "typesafe_system_one");
+        assert_eq!(gemini["upstream_protocol"], "google_decisions");
+    }
+}
+
+#[test]
 fn task_explanation_reports_the_resolved_binding_without_target_locators() {
     for (label, provider, binding) in [
         ("mimo-v2.5-asr", "xiaomi", None),
