@@ -8,6 +8,7 @@ This page owns active scope, planned execution order, pending decisions, deferre
 
 - [Current status](#current-status)
 - [Planned order](#planned-order)
+  - [Consolidation queue](#consolidation-queue)
   - [Incremental architecture and verification](#incremental-architecture-and-verification)
   - [Stage 4 pending scope](#stage-4-pending-scope)
   - [Stage 5 backlog](#stage-5-backlog)
@@ -29,17 +30,37 @@ This page owns active scope, planned execution order, pending decisions, deferre
 
 ## Planned order
 
+**Consolidate before expanding.** First close gaps in shipped workflows, then simplify the rules and context needed to maintain them. The stages below remain the expansion backlog, not concurrent work. Revisit exploration after the [consolidation queue](#consolidation-queue) exits.
+
 | Stage | Goal | Exit evidence |
 |---|---|---|
 | **3 — Conditional compatibility follow-ups** | [Conditional packages](unscheduled-issues.md#conditional-stage-3-follow-ups) | Separate policy selection and affected-loop verification; not default Stage-4 blockers |
 | **4 — Pending modalities, Decision & Files** | Decision extensions, Files/Uploads, and unselected media extensions | Verified request/result contracts, media bounds, resource isolation, cancellation, and client loops |
 | **5 — Unscheduled follow-ups** | Citations, tool discovery, hosted tools, server-side compaction, Batch, and Realtime | Explicit per-slice design selection and scheduling prior to implementation |
 
+### Consolidation queue
+
+Resume at the first unblocked row, in order. Check the current code and [issue register](unscheduled-issues.md) before assuming a finding still holds. Keep one independently verifiable change per slice. Remove its row with the verified change; Git owns completed work. If blocked, record the exact missing decision or evidence here and link the issue rather than silently broadening scope. Apply the [verification gates](../development.md#verification-gates) and [partial-delivery exit](#partial-delivery-exit).
+
+| ID | Remaining work | Exit evidence or decision gate |
+|---|---|---|
+| C01 | Diagnostic OAuth maintenance (`src/bin/upstream`) | Use the pinned binding under lock. No profile scan, redundant exchange, replacement-account mutation or automatic retry of manual-only verification. Test synthetic drivers, not real accounts. |
+| C02 | Generation failure handoff (`generation/intake.rs`, `body.rs`) | After publication, a classified error and a stalled reader release the upstream and permit within the [failure bound](../architecture/runtime-and-routing.md#semantic-stream-normalization). No replay or false success. |
+| C03 | Files metadata (`tasks/files.rs`) | Intersect deployment and task response limits on create, reconciliation and delete. Preserve uncertain-delete semantics. Treat outbound multipart limits as a separate contract question. |
+| C04 | Decision diagnostics (`diagnostics.rs`) | Both HTTP families and embedded evaluations identify Decision; retain distinct client error formats. |
+| C05 | [Post-call text replay](unscheduled-issues.md#protocol-boundaries) | Select the Chat-only loss rule before reordering. Check single and interleaved calls, adjacent results, intact IDs and unchanged source/Responses order. |
+| C06 | [Cache attribution](unscheduled-issues.md#routing-qualification) | Separate observable target and usage from unobserved forwarded key. Define a bounded discriminator before changing routing; no broader sweep. |
+| C07 | [Agent workflows](unscheduled-issues.md#content-and-client-qualification) | Select one current client and binding with a reachable gap; distinguish full tool continuation from reduced inventories and synthetic checks. |
+| S01–S03 | Route policy, image candidate order, standalone request construction | Use the [review triggers](#incremental-architecture-and-verification) below. Share demonstrated duplicate decisions, not task lifecycles. |
+| S04–S06 | Projection, execution state and CLI/catalog consistency | Trace one field or transition per change. Retain separate publication, EOF and acknowledgement; remove indirection only with caller evidence. |
+| V01–V05 | Tests and development cost | Group by observable failure, prune only redundant cases, preserve independent oracles and [gate boundaries](../development.md#verification-gates). Measure clean/edit build time and disk footprint before profile changes. |
+| D01–D06 | Documentation and context | Correct stale paths and claims, link to owners, triage unresolved evidence, prune duplicate guidance. Verify a fresh reader can locate a binding, a replay rule and the affected checks without session history. |
+
+Exit when the primary workflows are protected, remaining limitations have explicit re-entry criteria and a fresh maintainer can locate each changed rule and its check. Do not require an empty issue register, a rewrite or a line-count target.
+
 ### Incremental architecture and verification
 
-Run these slices alongside Stages 3–4. Start with a user workflow or a costly failure, identify the decision owner, and choose the cheapest check that would catch a regression. Prefer types for invalid states, directional fixtures and properties for wire transformations, and bounded models for competing transitions. Keep independent slices shippable under the [partial-delivery exit](#partial-delivery-exit).
-
-At each exit remove completed work, return unresolved evidence gaps to the [issue register](unscheduled-issues.md), and choose the next slice by observed user impact or repeated changes to the same rule. Do not require an architecture rewrite before feature work.
+Apply these checks when the queue touches the corresponding boundary. Prefer directional fixtures for wire transformations and bounded models for competing transitions.
 
 | Trigger | Next slice and exit |
 |---|---|
