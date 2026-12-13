@@ -92,6 +92,55 @@ fn frames() -> Vec<Bytes> {
         .collect()
 }
 #[tokio::test]
+async fn cancellation_before_final_queue_allows_only_error_termination() {
+    let (tx, mut rx) = mpsc::channel(1);
+    let status = Arc::new(Status::default());
+    let state = status.clone();
+    let worker = tokio::spawn(async move {
+        let lane = Lane {
+            tx: &tx,
+            state: &state,
+        };
+        let mut trace = Trace::generation_trace(None);
+        send_frame(&lane, Bytes::from_static(b"prefix"), &mut trace)
+            .await
+            .unwrap();
+        if send_final_frame(&lane, Bytes::from_static(b"success"), &mut trace)
+            .await
+            .is_err()
+        {
+            assert_eq!(state.failure_prefix().unwrap().frames, 1);
+            send_chunk(
+                &lane,
+                Bytes::from_static(b"failure"),
+                None,
+                FrameEnd::Error,
+                &mut trace,
+            )
+            .await
+            .unwrap();
+        }
+    });
+    let Message::Chunk(first) = rx.recv().await.unwrap() else {
+        panic!()
+    };
+    let mut output = Output {
+        report: Default::default(),
+        first: Some(first),
+        rx,
+        status: status.clone(),
+        abort: worker.abort_handle(),
+        ended: false,
+    };
+    assert_eq!(output.next().await.unwrap().unwrap(), "prefix");
+    // Current-thread runtime: cancel before the producer resumes from the prefix ACK.
+    assert!(status.cancel());
+    status.expire(ApiError::shutdown());
+    assert_eq!(output.next().await.unwrap().unwrap(), "failure");
+    worker.await.unwrap();
+}
+
+#[tokio::test]
 async fn revoking_the_queued_final_frame_prevents_ack_even_with_a_live_sender() {
     let (tx, mut rx) = mpsc::channel(1);
     let status = Arc::new(Status::default());

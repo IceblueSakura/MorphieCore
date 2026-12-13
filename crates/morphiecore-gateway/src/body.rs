@@ -62,6 +62,8 @@ pub(super) struct FailureState {
 enum FinalHandoff {
     #[default]
     Open,
+    /// Cancellation won before the final slot was reserved. Error framing is still legal.
+    ErrorOnly,
     Queued,
     Accepted,
     Revoked,
@@ -100,13 +102,20 @@ impl Status {
                 handoff.final_frame = FinalHandoff::Revoked;
                 true
             }
-            FinalHandoff::Open | FinalHandoff::Revoked => true,
+            FinalHandoff::Open => {
+                handoff.final_frame = FinalHandoff::ErrorOnly;
+                true
+            }
+            FinalHandoff::ErrorOnly | FinalHandoff::Revoked => true,
         }
     }
     /// Snapshot only after the previous send has acknowledged or been dropped.
     pub(super) fn failure_prefix(&self) -> Option<StreamPrefix> {
         let handoff = self.handoff.lock().expect("body handoff");
-        (matches!(handoff.final_frame, FinalHandoff::Open) && !handoff.error_delivered)
+        (matches!(
+            handoff.final_frame,
+            FinalHandoff::Open | FinalHandoff::ErrorOnly
+        ) && !handoff.error_delivered)
             .then_some(handoff.prefix)
     }
     fn error_delivered(&self) -> bool {
@@ -380,7 +389,11 @@ async fn send_chunk(
     lane.state.published.store(true, Ordering::Release);
     trace.publishing();
     if end == FrameEnd::Success {
-        lane.state.handoff.lock().expect("body handoff").final_frame = FinalHandoff::Queued;
+        let mut handoff = lane.state.handoff.lock().expect("body handoff");
+        if !matches!(handoff.final_frame, FinalHandoff::Open) {
+            return Err(ApiError::upstream());
+        }
+        handoff.final_frame = FinalHandoff::Queued;
     }
 
     lane.tx
