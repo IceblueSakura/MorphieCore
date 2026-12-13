@@ -92,6 +92,7 @@ Known fields follow the [conversion ladder](#conversion-ladder); this table stat
 ### Candidate-local projection
 
 Transformations are strictly candidate-private over an immutable source IR:
+- Settings-only projections can share the source item buffer. History edits detach before writing; validation and retained-byte limits still cover the full logical request, not just the edited fields.
 - A dispatched retry reuses the same prepared target and request.
 - Native or equivalent history projections preserve earlier turns when new turns append; named lossy projections (such as tool-history collapse) record rendered-prefix/cache loss rather than promising prefix stability, and never mutate source history or alter routing affinity.
 

@@ -20,10 +20,10 @@ impl ClientManaged {
             selections: vec![],
             changes: vec![],
             request: GenerationRequest {
-                items: vec![],
+                items: Default::default(),
                 resources: ResourceTable::default(),
                 cached_context: None,
-                settings: std::sync::Arc::new(settings),
+                settings: Arc::new(settings),
                 envelopes: Default::default(),
             },
         })
@@ -209,7 +209,7 @@ impl ClientManaged {
                 }
             })
             .collect();
-        self.request.items.extend_from_slice(items);
+        Arc::make_mut(&mut self.request.items).extend_from_slice(items);
         self.request.envelopes = crate::task::generation::history::envelope::MessageEnvelopes::new(
             self.request.items(),
             groups,

@@ -160,17 +160,17 @@ fn apply(
                 return Err(GenerationError::DuplicateItemId);
             }
             let owner = item.0;
-            request.items.insert(at, item);
+            Arc::make_mut(&mut request.items).insert(at, item);
             ContextChange::Inserted(owner)
         }
         ContextEdit::Delete(owners) => {
             let _ = selected(&request.items, &owners)?;
-            request.items.retain(|(id, _)| !owners.contains(id));
+            Arc::make_mut(&mut request.items).retain(|(id, _)| !owners.contains(id));
             ContextChange::Deleted(owners)
         }
         ContextEdit::Replace { owner, item } => {
             let position = index(&request.items, owner)?;
-            request.items[position].1 = item;
+            Arc::make_mut(&mut request.items)[position].1 = item;
             ContextChange::Replaced(owner)
         }
         ContextEdit::Reorder(order) => {
@@ -178,8 +178,7 @@ fn apply(
                 return Err(GenerationError::InvalidDependency);
             }
             let _ = selected(&request.items, &order)?;
-            request
-                .items
+            Arc::make_mut(&mut request.items)
                 .sort_by_key(|(id, _)| order.iter().position(|next| next == id));
             ContextChange::Reordered(order)
         }
@@ -244,7 +243,6 @@ fn summarize(
         return Err(GenerationError::InvalidContextTransform);
     }
     let sources: Vec<_> = values.iter().map(|(id, _)| *id).collect();
-    request.items.retain(|(id, _)| !sources.contains(id));
     let summary = Message {
         participant: None,
         role: MessageRole::User,
@@ -252,9 +250,7 @@ fn summarize(
         status: ItemLifecycle::Completed,
         phase: None,
     };
-    request
-        .items
-        .insert(position, (owner, Item::Message(summary)));
+    Arc::make_mut(&mut request.items).splice(position..=last, [(owner, Item::Message(summary))]);
     Ok(ContextChange::Summarized { sources, owner })
 }
 

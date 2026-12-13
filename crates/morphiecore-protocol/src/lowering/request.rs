@@ -1483,6 +1483,9 @@ mod tests {
             panic!("conditional strictness should be an omission, got {disposition:?}");
         };
         let output = project_semantic(source, target).unwrap();
+        // Resolving a root declaration must not duplicate long conversation history.
+        assert!(std::ptr::eq(output.value.items(), source.items()));
+        assert_ne!(output.value.tools(), source.tools());
         let effect = output
             .evidence
             .iter()

@@ -74,10 +74,21 @@ pub fn apply_presence<T>(
     Ok(())
 }
 
-fn ordered_tool_declarations(items: &[(ItemId, Item)]) -> bool {
-    items
-        .iter()
-        .any(|(_, item)| matches!(item, Item::ToolBatch(_) | Item::ToolChange(_)))
+fn inline_tools(item: &Item) -> bool {
+    matches!(item, Item::ToolBatch(_) | Item::ToolChange(_))
+}
+
+/// Control passes only edit fields in place. Avoid copying history just to
+/// visit absent fields, especially when all tool declarations are at the root.
+fn edit_items<'a>(
+    items: &'a mut Cow<'_, [(ItemId, Item)]>,
+    present: impl Fn(&Item) -> bool,
+) -> &'a mut [(ItemId, Item)] {
+    if matches!(items, Cow::Owned(_)) || items.iter().any(|(_, item)| present(item)) {
+        items.to_mut()
+    } else {
+        &mut []
+    }
 }
 
 pub fn collapse_configuration<'a>(
@@ -187,14 +198,17 @@ pub fn project_controls<'a>(
                 .effect(ConversionBoundary::RequestProject),
         );
     }
-    if &initial != semantic.settings() {
+    let mut reusable = if &initial != semantic.settings() {
         semantic = Cow::Owned(
             semantic
                 .into_owned()
                 .with_settings(initial)
                 .map_err(CodecError::from)?,
         );
-    }
+        None
+    } else {
+        Some(initial)
+    };
     let mut reasoning = EvidenceDelta::default();
     if let Some(policy) = target.policy()
         && let Some(copy) = policy.project_request(&semantic, |s| {
@@ -214,8 +228,9 @@ pub fn project_controls<'a>(
     {
         reasoning = copy.evidence;
         semantic = Cow::Owned(copy.value);
+        reusable = None;
     }
-    let mut settings = semantic.settings().clone();
+    let mut settings = reusable.unwrap_or_else(|| semantic.settings().clone());
     if target.named_tool_subsets && settings.parallel_tool_calls != Some(false) {
         let reference = match &settings.tool_choice {
             Some(ToolChoice::Specific(name)) => Some((ToolKind::Function, name)),
@@ -539,14 +554,18 @@ pub fn project_controls<'a>(
     if settings.text.format.is_none() && settings.text.verbosity.is_none() {
         settings.text.presence = None;
     }
-    let mut items = semantic.items().to_vec();
+    let mut items = Cow::Borrowed(semantic.items());
     if let Disposition::Omit(rule) = table.get(Feature::EagerToolInput) {
         let mut owners = std::collections::BTreeSet::new();
-        for_each_function_tool_mut(&mut settings, &mut items, |owner, tool| {
-            if tool.eager_input.take().is_some() {
-                owners.insert(owner);
-            }
-        });
+        for_each_function_tool_mut(
+            &mut settings,
+            edit_items(&mut items, inline_tools),
+            |owner, tool| {
+                if tool.eager_input.take().is_some() {
+                    owners.insert(owner);
+                }
+            },
+        );
         for owner in owners {
             let mut effect = rule.effect(ConversionBoundary::RequestProject);
             if let Some(id) = owner {
@@ -555,7 +574,10 @@ pub fn project_controls<'a>(
             evidence.push(effect);
         }
     }
-    for (id, item) in &mut items {
+    for (id, item) in edit_items(
+        &mut items,
+        |item| matches!(item, Item::ConfigurationUpdate(u) if u.effort.is_some()),
+    ) {
         if let Item::ConfigurationUpdate(update) = item
             && let Some(effort) = update.effort
         {
@@ -585,7 +607,10 @@ pub fn project_controls<'a>(
         }
     }
     if let Disposition::Omit(rule) = table.get(Feature::ToolExecutionReport) {
-        for (id, item) in &mut items {
+        for (id, item) in edit_items(
+            &mut items,
+            |item| matches!(item, Item::ToolResult(r) | Item::CustomResult(r) if r.execution.is_some()),
+        ) {
             if let Item::ToolResult(result) | Item::CustomResult(result) = item
                 && result.execution.take().is_some()
             {
@@ -597,37 +622,41 @@ pub fn project_controls<'a>(
         }
     }
     if target.require_tool_description {
-        for_each_function_tool_mut(&mut settings, &mut items, |_, tool| {
-            tool.description.get_or_insert_with(String::new);
-        });
+        for_each_function_tool_mut(
+            &mut settings,
+            edit_items(&mut items, inline_tools),
+            |_, tool| {
+                tool.description.get_or_insert_with(String::new);
+            },
+        );
     }
-    for (_, item) in &mut items {
-        fn detail(
-            use_: &mut ResourceUse,
-            target: TargetCapabilities<'_>,
-            evidence: &mut EvidenceDelta,
-        ) {
-            let ResourceDescription::Image { detail, .. } = &mut use_.description else {
-                return;
+    let uncarried = |value: ImageDetail| {
+        !target.image_details.contains(&value)
+            || value == ImageDetail::Original && !target.original_image_detail
+    };
+    let mut project_detail = |use_: &mut ResourceUse| {
+        if let ResourceDescription::Image { detail, .. } = &mut use_.description
+            && let Some(value) = detail.take_if(|value| uncarried(*value))
+        {
+            let rule = if value == ImageDetail::Auto {
+                super::disposition::IMAGE_AUTO_DEFAULT
+            } else {
+                super::disposition::OMIT_IMAGE_DETAIL
             };
-            let Some(value) = *detail else { return };
-            let carried = target.image_details.contains(&value)
-                && (value != ImageDetail::Original || target.original_image_detail);
-            if !carried {
-                *detail = None;
-                let rule = if value == ImageDetail::Auto {
-                    super::disposition::IMAGE_AUTO_DEFAULT
-                } else {
-                    super::disposition::OMIT_IMAGE_DETAIL
-                };
-                evidence.push(rule.effect(ConversionBoundary::RequestProject));
-            }
+            evidence.push(rule.effect(ConversionBoundary::RequestProject));
         }
+    };
+    for (_, item) in edit_items(&mut items, |item| {
+        item.resource_uses().any(|r| {
+            matches!(r.description,
+            ResourceDescription::Image { detail: Some(value), .. } if uncarried(value))
+        })
+    }) {
         match item {
             Item::Message(message) => {
                 for part in &mut message.parts {
                     if let ContentPart::Resource(use_) = &mut part.content {
-                        detail(use_, target, &mut evidence);
+                        project_detail(use_);
                     }
                 }
             }
@@ -635,7 +664,7 @@ pub fn project_controls<'a>(
                 if let ToolOutput::Parts(parts) = &mut result.output {
                     for part in parts {
                         if let InputPart::Resource(use_) = &mut part.content {
-                            detail(use_, target, &mut evidence);
+                            project_detail(use_);
                         }
                     }
                 }
@@ -646,7 +675,10 @@ pub fn project_controls<'a>(
     project_cache(&mut settings, &mut items, table, &mut evidence);
     if let Disposition::Omit(rule) = table.get(Feature::MessagePhase) {
         let mut changed = false;
-        for (_, item) in &mut items {
+        for (_, item) in edit_items(
+            &mut items,
+            |item| matches!(item, Item::Message(m) if m.phase.is_some()),
+        ) {
             if let Item::Message(message) = item {
                 changed |= message.phase.take().is_some();
             }
@@ -655,28 +687,28 @@ pub fn project_controls<'a>(
             evidence.push(rule.effect(ConversionBoundary::RequestProject));
         }
     }
-    if &settings != semantic.settings() || items != semantic.items() {
-        let envelopes = if items.len() != semantic.items().len() {
-            semantic
-                .clone()
-                .into_owned()
-                .with_items(items.clone())
-                .map_err(CodecError::from)?
-                .message_envelopes()
-                .to_vec()
-        } else {
-            semantic.message_envelopes().to_vec()
-        };
+    if let Cow::Owned(items) = items
+        && items != semantic.items()
+    {
+        // A target may omit message phase. This is not a caller history edit:
+        // the candidate keeps every item ID and envelope in its original order.
         semantic = Cow::Owned(
             GenerationRequest::from_resources_and_envelopes(
                 items,
                 settings,
                 semantic.resources().clone(),
-                envelopes,
+                semantic.message_envelopes().to_vec(),
             )
             .map_err(CodecError::from)?
             .with_cached_context(semantic.cached_context().cloned())
             .map_err(CodecError::from)?,
+        );
+    } else if &settings != semantic.settings() {
+        semantic = Cow::Owned(
+            semantic
+                .into_owned()
+                .with_settings(settings)
+                .map_err(CodecError::from)?,
         );
     }
     Ok(ControlProjection {
@@ -727,7 +759,7 @@ pub fn project_tool_inventory<'a>(
             );
         }
     }
-    let ordered = ordered_tool_declarations(semantic.items());
+    let ordered = semantic.items().iter().any(|(_, item)| inline_tools(item));
     let allowed_choice = matches!(semantic.tool_choice(), Some(ToolChoice::Allowed { .. }));
     // The required carrier can need a singleton request inventory, not only
     // a singleton allowed list. Reuse the selected declaration-visibility loss.
@@ -849,12 +881,20 @@ pub fn project_tool_inventory<'a>(
                     .effect(ConversionBoundary::RequestProject),
             );
         }
-        if semantic.items() != items.as_ref() || *semantic.settings() != settings {
-            let items = items.into_owned();
+        if let Cow::Owned(items) = items
+            && items != semantic.items()
+        {
             semantic = Cow::Owned(
                 semantic
                     .into_owned()
                     .with_items_and_settings(items, settings)
+                    .map_err(CodecError::from)?,
+            );
+        } else if *semantic.settings() != settings {
+            semantic = Cow::Owned(
+                semantic
+                    .into_owned()
+                    .with_settings(settings)
                     .map_err(CodecError::from)?,
             );
         }
@@ -873,23 +913,15 @@ pub fn relax_tool_strictness<'a>(
             .function_tools()
             .any(|tool| tool.strict != FunctionStrictness::Omitted(StrictDefault::NonStrict))
     {
-        let mut settings = semantic.settings().clone();
-        let mut items = semantic.items().to_vec();
         let mut relaxed = false;
-        for_each_function_tool_mut(&mut settings, &mut items, |_, tool| {
+        semantic = Cow::Owned(semantic.into_owned().edit_function_tools(|_, tool| {
             relaxed |= matches!(
                 tool.strict,
                 FunctionStrictness::Explicit(true)
                     | FunctionStrictness::Omitted(StrictDefault::Conditional)
             );
             tool.strict = FunctionStrictness::Omitted(StrictDefault::NonStrict);
-        });
-        semantic = Cow::Owned(
-            semantic
-                .into_owned()
-                .with_items_and_settings(items, settings)
-                .map_err(CodecError::from)?,
-        );
+        })?);
         if relaxed {
             evidence.push(rule.effect(ConversionBoundary::RequestProject));
         }
@@ -914,7 +946,7 @@ pub fn project_tool_result_errors<'a>(
 
 fn project_cache(
     settings: &mut GenerationSettings,
-    items: &mut [(ItemId, Item)],
+    items: &mut Cow<'_, [(ItemId, Item)]>,
     table: &Dispositions,
     evidence: &mut EvidenceDelta,
 ) {
@@ -923,6 +955,10 @@ fn project_cache(
         table.get(Feature::RequestLifetimeCache),
         Disposition::Omit(_)
     );
+    if !ttl && !lifetime {
+        return;
+    }
+    let items = edit_items(items, Item::has_cache_breakpoints);
     let mut omitted_ttl = false;
     let mut omitted_lifetime = false;
     let mut boundary = |value: &mut Option<PrefixCacheBoundary>| match *value {

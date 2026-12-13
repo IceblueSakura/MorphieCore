@@ -1,6 +1,7 @@
 //! Validated Generation request construction and owned history transforms.
 use crate::task::generation::{history::envelope::MessageEnvelopes, *};
 use crate::value::{Presence, Text};
+use std::sync::Arc;
 mod client_managed;
 pub use client_managed::ClientManaged;
 pub(super) mod context_transform;
@@ -15,10 +16,12 @@ mod cached_context;
 pub use cached_context::CachedContextReference;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GenerationRequest {
-    items: Vec<(ItemId, Item)>,
+    // Keep the decoded buffer intact across settings-only projections. Only
+    // validated context edits can detach and mutate the shared sequence.
+    items: Arc<Vec<(ItemId, Item)>>,
     resources: ResourceTable,
     cached_context: Option<CachedContextReference>,
-    settings: std::sync::Arc<GenerationSettings>,
+    settings: Arc<GenerationSettings>,
     envelopes: MessageEnvelopes,
 }
 impl GenerationRequest {
@@ -51,6 +54,27 @@ impl GenerationRequest {
         self.tool_declarations()
             .flat_map(|(_, tool)| tool.leaves())
             .filter_map(ToolDeclaration::function)
+    }
+    /// Edit root and inline functions atomically. Only inline declarations can
+    /// require a history edit, with the usual identity and attribution checks.
+    pub fn edit_function_tools(
+        mut self,
+        visit: impl FnMut(Option<ItemId>, &mut FunctionTool),
+    ) -> Result<Self, GenerationError> {
+        let mut items = self
+            .tool_declarations()
+            .any(|(owner, _)| owner.is_some())
+            .then(|| self.items().to_vec());
+        for_each_function_tool_mut(
+            Arc::make_mut(&mut self.settings),
+            items.as_deref_mut().unwrap_or_default(),
+            visit,
+        );
+        if let Some(items) = items {
+            return self.with_items(items);
+        }
+        self.validate()?;
+        Ok(self)
     }
     pub fn available_tool_count(&self) -> Result<usize, GenerationError> {
         crate::task::generation::validate::tool_choice(
@@ -94,10 +118,10 @@ impl GenerationRequest {
     ) -> Result<Self, GenerationError> {
         let envelopes = MessageEnvelopes::new(&items, groups)?;
         let r = Self {
-            items,
+            items: Arc::new(items),
             resources,
             cached_context: None,
-            settings: std::sync::Arc::new(settings),
+            settings: Arc::new(settings),
             envelopes,
         };
         r.validate()?;
@@ -209,7 +233,7 @@ impl GenerationRequest {
         &self.settings.reasoning
     }
     pub fn with_settings(mut self, settings: GenerationSettings) -> Result<Self, GenerationError> {
-        self.settings = std::sync::Arc::new(settings);
+        self.settings = Arc::new(settings);
         self.validate()?;
         Ok(self)
     }
@@ -251,7 +275,7 @@ impl GenerationRequest {
         items: Vec<(ItemId, Item)>,
         settings: GenerationSettings,
     ) -> Result<Self, GenerationError> {
-        self.settings = std::sync::Arc::new(settings);
+        self.settings = Arc::new(settings);
         self.with_items(items)
     }
     pub fn with_items(self, items: Vec<(ItemId, Item)>) -> Result<Self, GenerationError> {
@@ -280,7 +304,7 @@ impl GenerationRequest {
         envelopes: MessageEnvelopes,
     ) -> Result<Self, GenerationError> {
         let source_envelopes = std::mem::replace(&mut self.envelopes, envelopes);
-        let source = std::mem::replace(&mut self.items, items);
+        let source = std::mem::replace(&mut self.items, Arc::new(items));
         self.validate()?;
         crate::task::generation::identity::check_call_edits(&source, &self.items)?;
         context_transform::check_protected_edits(

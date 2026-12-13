@@ -29,16 +29,11 @@ pub fn project(
         *loss |= !exact_strict;
     }
     let resolve_request = |force_non_strict| -> Result<_, RepresentationError> {
-        let mut settings = request.settings().clone();
         let mut loss = false;
-        let mut items = request.items().to_vec();
-        for_each_function_tool_mut(&mut settings, &mut items, |_, tool| {
+        let projected = request.clone().edit_function_tools(|_, tool| {
             resolve(tool, &strict_carrier, force_non_strict, &mut loss);
-        });
-        Ok((
-            request.clone().with_items_and_settings(items, settings)?,
-            loss,
-        ))
+        })?;
+        Ok((projected, loss))
     };
     let (mut projected, mut loss) = resolve_request(false)?;
     if !fits_request(&projected) {
