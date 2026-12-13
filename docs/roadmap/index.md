@@ -44,7 +44,7 @@ Resume at the first unblocked row, in order. Check the current code and [issue r
 
 | ID | Remaining work | Exit evidence or decision gate |
 |---|---|---|
-| C07 | [Full-extension pi continuation](unscheduled-issues.md#content-and-client-qualification) | Target TokenPlan `qwen4-max` Responses. Verify the active binding and safe full inventory first; require actual tool execution and unchanged stateless continuation. If deployment or extension activation is needed, stop for authorization; synthetic and reduced inventories do not close this gate. |
+| C07 (paused) | [Full-extension pi continuation](unscheduled-issues.md#content-and-client-qualification) | Resume when the user confirms the pi tool inventory is ready. Verify TokenPlan `qwen4-max` Responses with the full inventory, actual tool execution and unchanged stateless continuation. Reduced inventories do not qualify. This does not block S01. |
 | S01 | Public route policy | Separate error family and capture eligibility from telemetry labels, preserving authentication order, fallback errors, resource exclusions and OpenAPI parity. |
 | S02–S03 | Image candidate order and standalone request construction | Use the [review triggers](#incremental-architecture-and-verification) below. Share demonstrated duplicate decisions, not task lifecycles. |
 | S04–S06 | Projection, execution state and CLI/catalog consistency | Trace one field or transition per change. Retain separate publication, EOF and acknowledgement; remove indirection only with caller evidence. |
