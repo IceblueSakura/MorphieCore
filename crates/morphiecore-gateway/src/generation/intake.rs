@@ -663,9 +663,10 @@ pub(crate) async fn produce_candidate(
         tokio::pin!(production);
         tokio::select! {
             biased;
-            result = &mut production => result,
-            // An outer deadline or shutdown leaves this delivery to frame it.
+            // Cancellation already won the handoff fence. Do not resume intake
+            // even if an ACK or another upstream chunk is ready too.
             error = lane.state.expired() => Err(error),
+            result = &mut production => result,
         }
     };
     if let Err(error) = result {

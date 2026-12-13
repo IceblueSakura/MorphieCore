@@ -654,6 +654,10 @@ struct GenerationExchange {
     source: Upstreams,
 }
 impl body::Produce for GenerationExchange {
+    fn frames_expiry(&self) -> bool {
+        self.request.delivery.streaming()
+    }
+
     async fn produce(
         self,
         limits: &Limits,

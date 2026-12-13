@@ -431,6 +431,11 @@ async fn send_chunk(
 /// After a final send is acknowledged, only synchronous validation/settlement
 /// may remain: no upstream I/O, credential reads or additional sends.
 pub(super) trait Produce: Send + 'static {
+    /// Opt in only if expiry stops normal production and frames an in-band error.
+    fn frames_expiry(&self) -> bool {
+        false
+    }
+
     fn produce(
         self,
         limits: &Limits,
@@ -472,13 +477,16 @@ pub(super) async fn respond_producer(
         };
         let mut interruption = None;
         let result = {
+            let frames_expiry = producer.frames_expiry();
             let production = producer.produce(&limits, deadline, &lane, &mut trace);
             tokio::pin!(production);
             tokio::select! {
             biased;
             _ = shutdown.cancelled() => {
                 if worker_state.cancel() {
-                    worker_state.expire_published(production.as_mut(), ApiError::shutdown()).await;
+                    if frames_expiry {
+                        worker_state.expire_published(production.as_mut(), ApiError::shutdown()).await;
+                    }
                     Err(ApiError::shutdown())
                 } else { production.await }
             },
@@ -494,7 +502,9 @@ pub(super) async fn respond_producer(
             _ = tokio::time::sleep_until(deadline) => {
                 if worker_state.cancel() {
                     interruption = Some(AttemptError::Deadline(DeadlineReason::Exchange));
-                    worker_state.expire_published(production.as_mut(), ApiError::timeout()).await;
+                    if frames_expiry {
+                        worker_state.expire_published(production.as_mut(), ApiError::timeout()).await;
+                    }
                     Err(ApiError::timeout())
                 } else { production.await }
             }

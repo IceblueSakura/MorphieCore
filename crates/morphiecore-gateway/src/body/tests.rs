@@ -871,6 +871,86 @@ async fn bounded<T>(future: impl std::future::Future<Output = T>) -> T {
         .expect("bounded owner check")
 }
 #[tokio::test]
+async fn shutdown_after_prefix_ack_does_not_resume_normal_generation() {
+    let gate = gateway(Limits::default());
+    let (tx, upstream, dropped, reads) = upstream(200, "text/event-stream");
+    let frames = frames();
+    tx.send(Ok(Bytes::from(frames[..2].concat())))
+        .await
+        .unwrap();
+    let reply = bounded(response(
+        &gate,
+        upstream,
+        true,
+        Instant::now() + Duration::from_secs(3),
+    ))
+    .await
+    .unwrap();
+    let mut body = reply.into_body().into_data_stream();
+    while !String::from_utf8_lossy(&bounded(body.next()).await.unwrap().unwrap()).contains("old ") {
+    }
+    // Both the prefix ACK and fresh input are ready when shutdown wins.
+    tx.try_send(Ok(frames[2].clone())).unwrap();
+    gate.shutdown();
+    let error = bounded(body.next()).await.unwrap().unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    assert!(String::from_utf8_lossy(&error).contains("shutting_down"));
+    assert!(bounded(body.next()).await.is_none());
+    bounded(dropped).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn standalone_expiry_drops_the_producer_without_a_framing_grace_period() {
+    struct Download;
+    impl Produce for Download {
+        async fn produce(
+            self,
+            _: &Limits,
+            _: Instant,
+            lane: &Lane<'_>,
+            trace: &mut Trace,
+        ) -> Result<(), ApiError> {
+            send_frame(lane, Bytes::from_static(b"prefix"), trace).await?;
+            std::future::pending().await
+        }
+    }
+    for (kind, shutdown) in [
+        (ResponseType::Mp4, false),
+        (ResponseType::EventStream, true),
+    ] {
+        let gate = gateway(Limits {
+            concurrency: 1,
+            ..Default::default()
+        });
+        let permits = &gate.state.permits;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let reply = respond_producer(
+            Download,
+            kind,
+            Limits::default(),
+            deadline,
+            gate.state.shutdown.clone(),
+            permits.clone().acquire_owned().await.unwrap(),
+            Trace::new(None),
+        )
+        .await
+        .unwrap();
+        let mut body = reply.into_body().into_data_stream();
+        assert_eq!(body.next().await.unwrap().unwrap(), "prefix");
+        if shutdown {
+            gate.shutdown();
+        } else {
+            tokio::time::sleep_until(deadline).await;
+        }
+        let _released = tokio::time::timeout(Duration::from_millis(100), permits.acquire())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(body.next().await.unwrap().is_err());
+    }
+}
+
+#[tokio::test]
 async fn first_frame_precedes_terminal_and_ack_gates_upstream_progress() {
     let gate = gateway(Limits::default());
     let (tx, upstream, dropped, reads) = upstream(200, "text/event-stream");
