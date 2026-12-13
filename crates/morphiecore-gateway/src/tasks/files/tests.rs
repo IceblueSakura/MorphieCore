@@ -33,7 +33,8 @@ async fn response_json(response: Response, status: StatusCode) -> Value {
 async fn file_ids_authorize_native_image_edit_and_uncertain_delete_is_reconciled_without_resend() {
     use tokio::sync::Notify;
     let mut fixture = Fixture::new(
-        json!({"files":{"account":"platform","state_dir":"vision-files"}}),
+        json!({"files":{"account":"platform","state_dir":"vision-files"},
+               "resources":{"response_bytes":16384}}),
         json!({"models":{(MODEL):{"account":"platform"}}}),
         &[("openai", "platform", "synthetic-platform-api-key")],
     )
@@ -49,7 +50,7 @@ async fn file_ids_authorize_native_image_edit_and_uncertain_delete_is_reconciled
     let provider = Router::new().route("/v1/files", post({
         let uploads = uploads.clone();
         move |req: Request| async move {
-            uploads.fetch_add(1, Relaxed);
+            let first = uploads.fetch_add(1, Relaxed) == 0;
             assert_eq!(req.headers()["authorization"], "Bearer synthetic-platform-api-key");
             let boundary = multer::parse_boundary(req.headers()["content-type"].to_str().unwrap()).unwrap();
             let mut multipart = multer::Multipart::new(req.into_body().into_data_stream(), boundary);
@@ -69,8 +70,12 @@ async fn file_ids_authorize_native_image_edit_and_uncertain_delete_is_reconciled
             }
             assert_eq!(count, 4);
             let created = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-            Json(json!({"id":NATIVE_ID,"object":"file","purpose":"vision","bytes":PNG.len(),
-                        "filename":"input.png","created_at":created,"expires_at":created+3600,"status":"processed"}))
+            let mut metadata = json!({"id":NATIVE_ID,"object":"file","purpose":"vision","bytes":PNG.len(),
+                        "filename":"input.png","created_at":created,"expires_at":created+3600,"status":"processed"});
+            if first {
+                metadata["extra"] = json!("x".repeat(16384));
+            }
+            Json(metadata)
         }
     }))
     .route("/v1/images/edits", post({
@@ -124,6 +129,10 @@ async fn file_ids_authorize_native_image_edit_and_uncertain_delete_is_reconciled
         .unwrap();
     assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
     assert_eq!(uploads.load(Relaxed), 0);
+    // Small projected metadata cannot excuse an oversized native receipt.
+    let oversized = router.clone().oneshot(upload(b"")).await.unwrap();
+    assert_eq!(oversized.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(uploads.load(Relaxed), 1);
     let created = response_json(
         router.clone().oneshot(upload(b"")).await.unwrap(),
         StatusCode::OK,

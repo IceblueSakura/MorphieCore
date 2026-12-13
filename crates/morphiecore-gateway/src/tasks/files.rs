@@ -385,7 +385,7 @@ impl body::Produce for Exchange {
                         ))
                         .await
                         .map_err(ApiError::transport_fact)?;
-                    let body = collect(response, trace).await?;
+                    let body = collect(response, limits, trace).await?;
                     let native = wire::decode_metadata(&body).map_err(|_| ApiError::malformed())?;
                     if native.name != upload.name
                         || native.bytes != upload.bytes
@@ -442,7 +442,7 @@ async fn delete_native(
             trace.head(404);
             return Ok(());
         }
-        let body = collect(response, trace).await?;
+        let body = collect(response, &runtime.limits, trace).await?;
         let native = wire::decode_metadata(&body).map_err(|_| ApiError::malformed())?;
         if native.id != lease.record.upstream
             || native.name != lease.record.name
@@ -454,7 +454,7 @@ async fn delete_native(
         }
     }
     let response = send(runtime, service, path, "DELETE", deadline, trace).await?;
-    let body = collect(response, trace).await?;
+    let body = collect(response, &runtime.limits, trace).await?;
     wire::confirm_delete(&body, &lease.record.upstream).map_err(|_| ApiError::malformed())
 }
 async fn send(
@@ -480,8 +480,12 @@ fn remaining(deadline: Instant) -> Result<std::time::Duration, ApiError> {
         .filter(|d| !d.is_zero())
         .ok_or_else(ApiError::timeout)
 }
-async fn collect(response: ObservedResponse, trace: &mut Trace) -> Result<Vec<u8>, ApiError> {
-    let receiver = Receiver::new(response, JSON_BYTES, trace)?;
+async fn collect(
+    response: ObservedResponse,
+    limits: &Limits,
+    trace: &mut Trace,
+) -> Result<Vec<u8>, ApiError> {
+    let receiver = Receiver::new(response, limits.response_bytes.min(JSON_BYTES), trace)?;
     receiver.require_media("application/json")?;
     receiver.collect(trace).await
 }
