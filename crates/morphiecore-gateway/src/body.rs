@@ -551,9 +551,6 @@ pub(super) async fn respond_producer(
         ResponseType::EventStream => "text/event-stream",
         ResponseType::Mp4 => "video/mp4",
     };
-    // Conservatively freeze the candidate when HTTP response ownership leaves
-    // this layer; encoding/queueing alone still never calls delivery.commit().
-    state.published.store(true, Ordering::Release);
     let body = Body::from_stream(Output {
         report,
         first: Some(first),
