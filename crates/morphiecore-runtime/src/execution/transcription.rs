@@ -41,11 +41,11 @@ pub fn prepare(
     if endpoint.profile == crate::adapter::transcription::UpstreamAdapter::AliyunFlash {
         headers.push(("x-dashscope-sse".into(), "disable".into()));
     }
-    Ok(PreparedTaskRequest::new(
+    PreparedTaskRequest::bound_post(
         provider,
-        endpoint.target.path.clone(),
         crate::provider::ProviderOperation::Transcription,
+        &endpoint.target.path,
         headers,
         encoded.body,
-    ))
+    )
 }

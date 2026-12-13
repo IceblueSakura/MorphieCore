@@ -9,12 +9,11 @@ use crate::{
     ApiError, Credentials, Limits, Runtime, StartupError, VideoEntry, body,
     diagnostics::{Stage, Trace},
     error::ErrorKind,
-    execution::task::PreparedTaskRequest,
+    execution::task::{PreparedTaskRequest, TaskResource},
     ingress::{admission, auth::AuthenticatedAgent},
     protocol::video as wire,
     provider::{
-        CredentialBindingId, CredentialKind, EndpointPath, ProviderDefinition, ProviderId,
-        ProviderOperation,
+        CredentialBindingId, CredentialKind, ProviderDefinition, ProviderId, ProviderOperation,
     },
     semantic::task::video_generation::JobState,
     topology::{
@@ -237,13 +236,8 @@ async fn submit_job(runtime: Arc<Runtime>, request: Request) -> Result<Response,
             ErrorKind::RequestTooLarge,
         ));
     }
-    let path = entry
-        .provider
-        .entry(OPERATION)
-        .ok_or_else(ApiError::upstream)?
-        .path
-        .clone();
-    let prepared = PreparedTaskRequest::new(&entry.provider, path, OPERATION, headers, body);
+    let prepared = PreparedTaskRequest::post(&entry.provider, OPERATION, headers, body)
+        .map_err(|_| ApiError::upstream())?;
     let mut seed = [0; 16];
     getrandom::fill(&mut seed).map_err(|_| entropy_error())?;
     let output = Output::Submit {
@@ -330,26 +324,13 @@ async fn read_job(
             Err(poll) => Output::Poll(poll),
         }
     };
-    let operation = entry.route.profile.poll_operation();
-    let base = entry
-        .provider
-        .entry(operation)
-        .ok_or_else(ApiError::upstream)?
-        .path;
-    let suffix = if content { "/content" } else { "" };
-    let path = EndpointPath::new(&format!("{}/{}{suffix}", base.as_str(), job.upstream_id))
-        .map_err(|_| ApiError::upstream())?;
-    let accept = if content {
-        "video/mp4"
+    let resource = if content {
+        TaskResource::VideoContent(&job.upstream_id)
     } else {
-        "application/json"
+        TaskResource::VideoStatus(entry.route.profile, &job.upstream_id)
     };
-    let prepared = PreparedTaskRequest::get(
-        &entry.provider,
-        path,
-        operation,
-        vec![("accept".into(), accept.into())],
-    );
+    let prepared = PreparedTaskRequest::resource(&entry.provider, resource)
+        .map_err(|_| ApiError::upstream())?;
     admitted.respond(runtime, entry, prepared, output).await
 }
 

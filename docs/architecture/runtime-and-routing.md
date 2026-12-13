@@ -267,6 +267,8 @@ An edit holds a read lease through delivery; deletion needs an exclusive lease. 
 
 Validate target bindings before borrowing secrets. API-key `base_url` overrides are complete HTTPS API roots (literal loopback HTTP is also permitted) without userinfo, query or fragment. Append the catalog's explicit operation suffix after normalizing the joining slash; never guess or remove version prefixes. OAuth accounts reject overrides and send tokens only to their profile's resource origin. Business data selects neither origins, credentials, auth headers nor proxies.
 
+Standalone requests freeze the effective operation path and authentication scheme. A Rust embedding may declare a fixed media or Embeddings path through its task-specific `ProviderEntry` with Provider authentication. A corresponding Provider operation, when present, must agree on the path and supplies the effective authentication scheme. Authorization rechecks the declaration, Provider identity and origin. Only task-authorized native IDs extend Files and Video resource paths. Multipart file bytes stream separately from the prepared head and trailer; signed video artifacts use a separate credential-free transport.
+
 Account enablement controls routing only.
 
 OAuth registrations with the same verified subject under one Provider cannot become separate managed aliases, even with different issued clients.

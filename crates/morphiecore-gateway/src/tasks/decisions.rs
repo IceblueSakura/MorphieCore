@@ -259,23 +259,16 @@ fn prepare_wire(
         )
     })?;
     let body = serde_json::to_vec(body).map_err(|_| ApiError::invalid())?;
-    let operation = route.operation();
-    let path = entry
-        .provider
-        .entry(operation)
-        .ok_or_else(ApiError::upstream)?
-        .path
-        .clone();
-    Ok(PreparedTaskRequest::new(
+    PreparedTaskRequest::post(
         &entry.provider,
-        path,
-        operation,
+        route.operation(),
         vec![
             ("content-type".into(), "application/json".into()),
             ("accept".into(), "application/json".into()),
         ],
         body,
-    ))
+    )
+    .map_err(|_| ApiError::upstream())
 }
 
 fn receive_limit(entry: &BoundDecision, limits: &Limits) -> usize {

@@ -97,14 +97,14 @@ pub struct UpstreamJob {
     pub artifact_url: Option<String>,
 }
 
+pub fn valid_job_id(id: &str) -> bool {
+    (1..=128).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+}
+
 fn job_id(value: &Value, expected_id: Option<&str>) -> Result<String, Invalid> {
     value
         .as_str()
-        .filter(|id| {
-            (1..=128).contains(&id.len())
-                && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
-                && expected_id.is_none_or(|expected| expected == *id)
-        })
+        .filter(|id| valid_job_id(id) && expected_id.is_none_or(|expected| expected == *id))
         .map(str::to_owned)
         .ok_or(Invalid)
 }

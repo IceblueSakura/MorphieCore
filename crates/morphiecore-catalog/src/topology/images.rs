@@ -25,16 +25,6 @@ pub struct ImageEndpoint {
     pub credential: CredentialBindingId,
     pub execution: ExecutionContract,
 }
-impl ImageEndpoint {
-    pub fn request_path(&self, edit: bool) -> Result<EndpointPath, crate::provider::ProviderError> {
-        let base = if edit {
-            &self.edit_path
-        } else {
-            &self.target.path
-        };
-        Ok(base.clone())
-    }
-}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ImageRoute {
     pub id: RouteId,
@@ -138,9 +128,7 @@ impl CompiledTopology {
             if endpoint.canonical_model != route.canonical_model {
                 return Err(TopologyError::CanonicalModelMismatch);
             }
-            if endpoint.request_path(false).is_err()
-                || endpoint.request_path(true).is_err()
-                || endpoint.upstream_model.is_empty()
+            if endpoint.upstream_model.is_empty()
                 || endpoint.upstream_model.len() > 256
                 || endpoint
                     .upstream_model

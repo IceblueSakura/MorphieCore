@@ -27,20 +27,25 @@ pub fn prepare(
     } else {
         "application/json"
     };
-    Ok(PreparedTaskRequest::new(
+    let (operation, path) = if edit {
+        (
+            crate::provider::ProviderOperation::ImagesEdit,
+            &route.endpoint.edit_path,
+        )
+    } else {
+        (
+            crate::provider::ProviderOperation::Images,
+            &route.endpoint.target.path,
+        )
+    };
+    PreparedTaskRequest::bound_post(
         provider,
-        route.endpoint.request_path(edit).map_err(|_| {
-            AttemptError::Protocol(crate::execution::attempt::ProtocolReason::ImageBindingMismatch)
-        })?,
-        if edit {
-            crate::provider::ProviderOperation::ImagesEdit
-        } else {
-            crate::provider::ProviderOperation::Images
-        },
+        operation,
+        path,
         vec![
             ("content-type".into(), encoded.content_type),
             ("accept".into(), accept.into()),
         ],
         encoded.body,
-    ))
+    )
 }

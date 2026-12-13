@@ -39,13 +39,13 @@ pub fn prepare(
     if route.endpoint.profile.upstream_sse() {
         headers.push(("x-dashscope-sse".into(), "enable".into()));
     }
-    Ok(PreparedTaskRequest::new(
+    PreparedTaskRequest::bound_post(
         provider,
-        route.endpoint.target.path.clone(),
         crate::provider::ProviderOperation::Speech,
+        &route.endpoint.target.path,
         headers,
         serde_json::to_vec(&value).map_err(|_| {
             AttemptError::Protocol(crate::execution::attempt::ProtocolReason::SpeechSerialization)
         })?,
-    ))
+    )
 }

@@ -298,20 +298,16 @@ async fn ingress_file_edit(runtime: Arc<Runtime>, request: Request) -> Result<Re
             crate::error::ErrorKind::RequestTooLarge,
         ));
     }
-    let prepared = crate::execution::task::PreparedTaskRequest::new(
+    let prepared = crate::execution::task::PreparedTaskRequest::post(
         &entry.provider,
-        entry
-            .route
-            .endpoint
-            .request_path(true)
-            .map_err(|_| ApiError::upstream())?,
         crate::provider::ProviderOperation::ImagesEdit,
         vec![
             ("content-type".into(), "application/json".into()),
             ("accept".into(), "application/json".into()),
         ],
         bytes,
-    );
+    )
+    .map_err(|_| ApiError::upstream())?;
     let entry = entry.clone();
     admitted
         .respond(

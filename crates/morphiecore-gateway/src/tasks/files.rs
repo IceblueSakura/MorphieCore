@@ -8,7 +8,10 @@ use crate::{
     ApiError, Gateway, Limits, Runtime, StartupError, body,
     diagnostics::{Stage, Trace, upstream::Response as ObservedResponse},
     error::ErrorKind,
-    execution::UpstreamRequest,
+    execution::{
+        UpstreamRequest,
+        task::{PreparedTaskRequest, TaskResource},
+    },
     ingress::auth::AuthenticatedAgent,
     protocol::openai::files as wire,
     provider::{CredentialKind, ProviderDefinition, ProviderOperation},
@@ -143,56 +146,29 @@ impl Service {
             scope: self.scope,
         })
     }
-    fn path(&self, id: Option<&str>) -> Result<String, ApiError> {
-        let base = self
-            .provider
-            .entry(OPERATION)
-            .ok_or_else(ApiError::upstream)?
-            .path
-            .as_str();
-        match id {
-            Some(id) if wire::valid_id(id) => Ok(format!("{base}/{id}")),
-            Some(_) => Err(ApiError::upstream()),
-            None => Ok(base.into()),
-        }
-    }
-    async fn prepare(
-        &self,
-        path: String,
-        method: &'static str,
-        upload: Option<&spool::Upload>,
-    ) -> Result<(UpstreamRequest, Vec<u8>), ApiError> {
+    async fn authorize(&self, prepared: PreparedTaskRequest) -> Result<UpstreamRequest, ApiError> {
         let (secret, _) = self.source.resolve_for_request().await?;
-        let auth = self
-            .provider
-            .entry(OPERATION)
-            .ok_or_else(ApiError::upstream)?
-            .auth;
-        let mut headers = vec![("accept".into(), "application/json".into())];
-        let (body, trailer) = if let Some(upload) = upload {
-            let boundary = random_id("morphiecore-")?;
-            headers.push((
+        prepared
+            .authorize(&self.provider, &secret)
+            .map_err(|_| ApiError::upstream())
+    }
+    async fn prepare_upload(
+        &self,
+        upload: &spool::Upload,
+    ) -> Result<(UpstreamRequest, Vec<u8>), ApiError> {
+        let boundary = random_id("morphiecore-")?;
+        let headers = vec![
+            ("accept".into(), "application/json".into()),
+            (
                 "content-type".into(),
                 format!("multipart/form-data; boundary={boundary}"),
-            ));
-            (
-                wire::multipart_head(&boundary, &upload.name, upload.ttl).into_bytes(),
-                format!("\r\n--{boundary}--\r\n").into_bytes(),
-            )
-        } else {
-            (vec![], vec![])
-        };
-        Ok((
-            UpstreamRequest {
-                origin: self.provider.origin.as_str().into(),
-                method,
-                path,
-                safe_headers: headers,
-                auth_header: auth.auth_header(&secret),
-                body,
-            },
-            trailer,
-        ))
+            ),
+        ];
+        let head = wire::multipart_head(&boundary, &upload.name, upload.ttl).into_bytes();
+        let trailer = format!("\r\n--{boundary}--\r\n").into_bytes();
+        let prepared = PreparedTaskRequest::post(&self.provider, OPERATION, headers, head)
+            .map_err(|_| ApiError::upstream())?;
+        Ok((self.authorize(prepared).await?, trailer))
     }
 }
 
@@ -369,9 +345,7 @@ impl body::Produce for Exchange {
                     upload,
                     reservation,
                 } => {
-                    let (prepared, trailer) = service
-                        .prepare(service.path(None)?, "POST", Some(&upload))
-                        .await?;
+                    let (prepared, trailer) = service.prepare_upload(&upload).await?;
                     let timeout = remaining(deadline)?;
                     trace.stage(Stage::Connect);
                     trace.sent();
@@ -435,9 +409,16 @@ async fn delete_native(
     deadline: Instant,
     trace: &mut Trace,
 ) -> Result<(), ApiError> {
-    let path = service.path(Some(&lease.record.upstream))?;
+    let id = &lease.record.upstream;
     if lease.reconcile {
-        let response = send(runtime, service, path.clone(), "GET", deadline, trace).await?;
+        let response = send(
+            runtime,
+            service,
+            TaskResource::FileMetadata(id),
+            deadline,
+            trace,
+        )
+        .await?;
         if response.status() == StatusCode::NOT_FOUND {
             trace.head(404);
             return Ok(());
@@ -453,19 +434,27 @@ async fn delete_native(
             return Err(ApiError::malformed());
         }
     }
-    let response = send(runtime, service, path, "DELETE", deadline, trace).await?;
+    let response = send(
+        runtime,
+        service,
+        TaskResource::DeleteFile(id),
+        deadline,
+        trace,
+    )
+    .await?;
     let body = collect(response, &runtime.limits, trace).await?;
     wire::confirm_delete(&body, &lease.record.upstream).map_err(|_| ApiError::malformed())
 }
 async fn send(
     runtime: &Runtime,
     service: &Service,
-    path: String,
-    method: &'static str,
+    resource: TaskResource<'_>,
     deadline: Instant,
     trace: &mut Trace,
 ) -> Result<ObservedResponse, ApiError> {
-    let (prepared, _) = service.prepare(path, method, None).await?;
+    let request = PreparedTaskRequest::resource(&service.provider, resource)
+        .map_err(|_| ApiError::upstream())?;
+    let prepared = service.authorize(request).await?;
     let timeout = remaining(deadline)?;
     trace.stage(Stage::Connect);
     trace.sent();

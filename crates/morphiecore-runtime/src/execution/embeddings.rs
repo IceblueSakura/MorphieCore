@@ -41,16 +41,16 @@ pub fn prepare(
         AttemptError::Protocol(crate::execution::attempt::ProtocolReason::EmbeddingSerialization)
     })?;
     Ok(PreparedEmbedding {
-        request: PreparedTaskRequest::new(
+        request: PreparedTaskRequest::bound_post(
             provider,
-            route.endpoint.target.path.clone(),
             crate::provider::ProviderOperation::Embeddings,
+            &route.endpoint.target.path,
             vec![
                 ("content-type".into(), "application/json".into()),
                 ("accept".into(), "application/json".into()),
             ],
             body,
-        ),
+        )?,
         expectation: projected.expectation,
         delivery: projected.delivery,
         adaptations: projected.adaptations,
