@@ -152,14 +152,10 @@ impl Models {
                     {
                         return Err(invalid());
                     }
-                    let mut routes = catalog.image_bindings(&label);
+                    let mut select = catalog.image_binding_cursor(&label);
                     let mut selected = Vec::new();
                     for candidate in candidates {
-                        // Accept an ordered subsequence of the trusted catalog. Never let
-                        // a deployment silently reverse the subscription/metered priority.
-                        let route = routes
-                            .find(|route| route.endpoint.id.as_str() == candidate.binding)
-                            .ok_or_else(invalid)?;
+                        let route = select(&candidate.binding).ok_or_else(invalid)?;
                         let name = candidate.image_account().ok_or_else(invalid)?;
                         let provider = route.endpoint.provider.as_str();
                         let account = accounts
@@ -183,7 +179,7 @@ impl Models {
                         explanation.push(described);
                         selected.push((route.endpoint.id.clone(), account.binding_id()));
                     }
-                    drop(routes);
+                    drop(select);
                     entries.images.push(ImageEntry {
                         model: label.clone(),
                     });

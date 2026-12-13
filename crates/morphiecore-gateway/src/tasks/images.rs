@@ -43,13 +43,11 @@ pub(crate) fn bind(
     let mut bound = BTreeMap::new();
     for ImageEntry { model } in entries {
         let candidates = if let Some(configured) = credentials.image_candidates(&model) {
-            let mut routes = topology.image_bindings(&model);
+            let mut select = topology.image_binding_cursor(&model);
             configured
                 .iter()
                 .map(|(endpoint, account)| {
-                    let route = routes
-                        .find(|route| &route.endpoint.id == endpoint)
-                        .ok_or(StartupError::Binding)?;
+                    let route = select(endpoint.as_str()).ok_or(StartupError::Binding)?;
                     let credential = credentials.get(account).ok_or(StartupError::Credentials)?;
                     let mut target = super::bind_target(topology, route.clone(), credential)?;
                     target.health = Some(crate::routing::executors::Scopes::bind_image(

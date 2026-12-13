@@ -213,14 +213,28 @@ async fn native_image_routes_new_requests_around_cooldown_without_replaying() {
         ("aliyun-tokenplan-cn", "plan", "synthetic-plan-key"),
         ("aliyun-dashscope-cn", "metered", "synthetic-metered-key"),
     ];
-    let configured = |candidates| json!({"models":{(model):{"candidates":candidates}}});
+    let configured =
+        |candidates: &[serde_json::Value]| json!({"models":{(model):{"candidates":candidates}}});
     let mut reversed = catalog_candidates.clone();
     reversed.reverse();
-    assert!(
-        Fixture::with_accounts(service(), configured(reversed), &keys, accounts.clone()).is_err()
-    );
+    let repeated = [catalog_candidates[0].clone(), catalog_candidates[0].clone()];
+    for invalid in [reversed, repeated] {
+        assert!(
+            Fixture::with_accounts(service(), configured(&invalid), &keys, accounts.clone())
+                .is_err()
+        );
+    }
+    // A metered-only deployment need not enable the preceding subscription.
+    Fixture::with_accounts(
+        service(),
+        configured(&catalog_candidates[1..]),
+        &keys,
+        accounts.clone(),
+    )
+    .unwrap();
     let gateway =
-        Fixture::with_accounts(service(), configured(catalog_candidates), &keys, accounts).unwrap();
+        Fixture::with_accounts(service(), configured(&catalog_candidates), &keys, accounts)
+            .unwrap();
     let router = gateway.gateway.router();
     let send = |body: &'static str| {
         router.clone().oneshot(

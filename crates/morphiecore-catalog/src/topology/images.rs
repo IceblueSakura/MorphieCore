@@ -58,6 +58,15 @@ impl CompiledTopology {
             .iter()
             .filter(move |r| r.model.as_str() == model)
     }
+    /// A deployment may skip bindings, but never repeat or reverse the catalog's
+    /// subscription/metered priority. A failed lookup exhausts this cursor.
+    pub fn image_binding_cursor<'a, 'm>(
+        &'a self,
+        model: &'m str,
+    ) -> impl FnMut(&str) -> Option<&'a ImageRoute> + use<'a, 'm> {
+        let mut routes = self.image_bindings(model);
+        move |binding| routes.find(|route| route.endpoint.id.as_str() == binding)
+    }
     /// Trusted startup input explicitly selects a static image wire profile.
     /// No existing Chat/Responses registration implies an Images operation.
     pub fn with_images(
