@@ -8,6 +8,26 @@ use std::{sync::Arc, time::Duration};
 use tokio::net::TcpListener;
 
 #[tokio::test]
+async fn inspection_without_a_default_directory_still_returns_json_errors() {
+    for mode in ["--validate", "--explain"] {
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_morphiecore"));
+        command.env_clear().args([mode, "--json"]);
+        let output = child_process::run(&mut command, b"", Duration::from_secs(5), 4096)
+            .await
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stderr.is_empty());
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("--config")
+        );
+    }
+}
+
+#[tokio::test]
 async fn catalog_inspection_needs_neither_home_nor_credentials() {
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_morphiecore"));
     command.env_clear().args(["--catalog", "--json"]);

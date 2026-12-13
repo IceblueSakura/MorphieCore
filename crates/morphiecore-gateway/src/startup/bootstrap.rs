@@ -220,7 +220,7 @@ impl Bootstrap {
             })),
             "providers":limits.provider_recovery,
             "selections":plan.explanation,
-            "semantics":"Body collection has a separate deadline. Execution starts after admission; model and endpoint deadlines narrow it. Omitted service fields use application defaults. Context/input capacities are planning metadata; output maxima do not fill absent request caps."
+            "semantics":"The total deadline starts before body collection and admission. The body timeout also bounds upload. Model deadlines use the same request start; endpoint timeouts bound each attempt. Omitted service fields use application defaults. Context/input capacities are planning metadata; output maxima do not fill absent request caps."
         });
         let mut gateway = Gateway::bind(
             plan.topology,

@@ -1,21 +1,22 @@
 //! Minimal loopback bootstrap; startup never prints credential values.
 use clap::Parser;
-use morphiecore::credential::{CredentialError, default_config_directory};
+use morphiecore::credential::default_config_directory;
 use morphiecore::gateway::startup::bootstrap::Bootstrap;
 #[path = "support/shutdown.rs"]
 mod shutdown;
 #[derive(Parser)]
 struct Options {
     /// Validate through production construction without listening or starting maintenance.
-    #[arg(long)]
+    #[arg(long, group = "inspection")]
     validate: bool,
     /// Show the compiled model/binding catalog without opening configuration or credentials.
-    #[arg(long, conflicts_with_all = ["validate", "explain", "config", "credentials_dir", "proxy"])]
+    #[arg(long, group = "inspection", conflicts_with_all = ["config", "credentials_dir", "proxy"])]
     catalog: bool,
     /// Validate and explain effective settings and account-bound candidates, without serving.
-    #[arg(long, conflicts_with = "validate")]
+    #[arg(long, group = "inspection")]
     explain: bool,
-    #[arg(long)]
+    /// Emit one JSON document for --validate, --explain or --catalog.
+    #[arg(long, requires = "inspection")]
     json: bool,
     /// Override the default ~/.local/share/morphiecore/credentials directory.
     #[arg(long)]
@@ -26,16 +27,6 @@ struct Options {
     /// Override gateway.json and environment proxies.
     #[arg(long)]
     proxy: Option<String>,
-}
-impl Options {
-    fn paths(self) -> Result<(Option<std::path::PathBuf>, std::path::PathBuf), CredentialError> {
-        let directory = self.credentials_dir;
-        let config = match self.config {
-            Some(path) => path,
-            None => default_config_directory()?.join("gateway.json"),
-        };
-        Ok((directory, config))
-    }
 }
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
@@ -53,35 +44,37 @@ async fn main() -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
-    if options.json && !options.validate && !options.explain && !options.catalog {
-        eprintln!("--json requires --validate, --explain or --catalog.");
-        return std::process::ExitCode::FAILURE;
-    }
     if options.catalog {
         return report(
             morphiecore::gateway::startup::inspection::catalog(),
             options.json,
         );
     }
-    let proxy = options.proxy.clone();
-    let validate = options.validate;
-    let explain = options.explain;
+    let proxy = options.proxy.as_deref();
+    let directory = options.credentials_dir.as_deref();
     let json = options.json;
-    let (directory, config) = match options.paths() {
-        Ok(paths) => paths,
-        Err(error) => {
-            eprintln!("MorphieCore startup failed: {error}");
-            return std::process::ExitCode::FAILURE;
-        }
+    let config = match options.config {
+        Some(path) => path,
+        None => match default_config_directory() {
+            Ok(root) => root.join("gateway.json"),
+            Err(error) => {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::json!({"error":{"message":error.to_string()}})
+                    );
+                } else {
+                    eprintln!("MorphieCore startup failed: {error}");
+                }
+                return std::process::ExitCode::FAILURE;
+            }
+        },
     };
-    if explain {
-        return report(
-            Bootstrap::explain(&config, directory.as_deref(), proxy.as_deref()),
-            json,
-        );
+    if options.explain {
+        return report(Bootstrap::explain(&config, directory, proxy), json);
     }
-    if validate {
-        return match Bootstrap::validate(&config, directory.as_deref(), proxy.as_deref()) {
+    if options.validate {
+        return match Bootstrap::validate(&config, directory, proxy) {
             Ok(()) => {
                 if json {
                     println!("{}", serde_json::json!({"valid":true}));
@@ -90,17 +83,10 @@ async fn main() -> std::process::ExitCode {
                 }
                 std::process::ExitCode::SUCCESS
             }
-            Err(error) => {
-                if json {
-                    println!("{}", serde_json::json!({"error":error.diagnostic()}));
-                } else {
-                    eprintln!("MorphieCore validation failed: {error}");
-                }
-                std::process::ExitCode::FAILURE
-            }
+            Err(error) => report(Err(error), json),
         };
     }
-    let bootstrap = match Bootstrap::from_options(&config, directory.as_deref(), proxy.as_deref()) {
+    let bootstrap = match Bootstrap::from_options(&config, directory, proxy) {
         Ok(value) => value,
         Err(error) => {
             eprintln!("MorphieCore startup failed: {error}");
