@@ -3,6 +3,7 @@ use crate::{
     ApiError, BoundEntry, Limits, Runtime,
     body::{self, Lane, Status},
     diagnostics::{Outcome, Stage, Trace},
+    execution::attempt::DeadlineReason,
     generation::intake,
     protocol::GenerationRequestEnvelope as Request,
     routing::executors::{CandidateLog, Executors, PreferenceKey},
@@ -10,7 +11,10 @@ use crate::{
 use axum::response::Response;
 use std::{
     borrow::Cow,
-    sync::{Arc, atomic::Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{sync::OwnedSemaphorePermit, time::Instant};
@@ -254,6 +258,69 @@ async fn select_candidates(
 
     Ok(candidates)
 }
+pub(crate) enum Recovery {
+    Disabled,
+    Eligible,
+    Retry { until: Instant, ready: AtomicBool },
+}
+
+impl Recovery {
+    fn deadline(&self) -> Option<Instant> {
+        match self {
+            Self::Retry { until, ready } if !ready.load(Ordering::Acquire) => Some(*until),
+            _ => None,
+        }
+    }
+
+    /// Projection can cross the deadline within a single poll of the attempt.
+    pub(super) fn mark_ready(&self, trace: &Trace) -> Result<(), ApiError> {
+        if let Self::Retry { until, ready } = self
+            && !ready.load(Ordering::Acquire)
+        {
+            if Instant::now() >= *until {
+                trace.report.failure(
+                    None,
+                    &crate::execution::AttemptError::Deadline(DeadlineReason::Recovery),
+                );
+                return Err(ApiError::timeout());
+            }
+            ready.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    async fn timeout_before(&self, attempt_deadline: Instant) {
+        // A clipped clock must not mask the transport's own timeout evidence.
+        if let Some(until) = self.deadline().filter(|until| *until < attempt_deadline) {
+            tokio::time::sleep_until(until).await;
+            if self.deadline().is_some() {
+                return;
+            }
+        }
+        std::future::pending().await
+    }
+}
+
+async fn drive_attempt<T>(
+    attempt: impl Future<Output = Result<T, ApiError>>,
+    state: &Status,
+    attempt_deadline: Instant,
+    recovery: &Recovery,
+) -> (Result<T, ApiError>, Option<DeadlineReason>) {
+    tokio::pin!(attempt);
+    let (reason, error) = tokio::select! {
+        biased;
+        _ = recovery.timeout_before(attempt_deadline) => (DeadlineReason::Recovery, ApiError::timeout()),
+        result = &mut attempt => return (result, None),
+        _ = tokio::time::sleep_until(attempt_deadline) => (DeadlineReason::Attempt, state.timeout_error()),
+    };
+    if !state.cancel() {
+        return (attempt.await, None);
+    }
+    state.expire_published(attempt.as_mut(), error).await;
+    (Err(error), Some(reason))
+}
+
 pub(crate) async fn produce_chain(
     source: Upstreams,
     entry: &BoundEntry,
@@ -301,7 +368,6 @@ pub(crate) async fn produce_chain(
             )
         }
     };
-    let retry_capable = observed.is_none();
     let route_targets: Vec<_> = candidates.iter().map(|p| p.candidate.clone()).collect();
     let mut blocked_delay: Option<u64> = None;
     let mut any_blocked = false;
@@ -339,7 +405,11 @@ pub(crate) async fn produce_chain(
         });
         let mut prepared = None;
         let mut planned = Some(planned);
-        let mut recovery_deadline = None;
+        let mut recovery = if observed.is_none() && !recovery_budget.is_zero() {
+            Recovery::Eligible
+        } else {
+            Recovery::Disabled
+        };
         let mut initial_failure = None;
         let error = 'sends: {
             for ordinal in 1..=2 {
@@ -350,7 +420,6 @@ pub(crate) async fn produce_chain(
                 trace.named_account(candidate.account.as_deref());
                 trace.models(entry.public.id.as_str(), &candidate.endpoint.upstream_model);
                 state.waiting_upstream.store(false, Ordering::Release);
-                state.recovery_ready.store(false, Ordering::Release);
                 let attempt_deadline = deadline.min(
                     Instant::now() + Duration::from_millis(candidate.endpoint.execution.timeout_ms),
                 );
@@ -397,7 +466,9 @@ pub(crate) async fn produce_chain(
                             }
                         }
                         if Instant::now() >= attempt_deadline
-                            || recovery_deadline.is_some_and(|until| Instant::now() >= until)
+                            || recovery
+                                .deadline()
+                                .is_some_and(|until| Instant::now() >= until)
                         {
                             return Err(ApiError::timeout());
                         }
@@ -442,10 +513,7 @@ pub(crate) async fn produce_chain(
                         upstream,
                         limits,
                         lane,
-                        ordinal == 1
-                            && retry_capable
-                            && !recovery_budget.is_zero()
-                            && runtime.is_some(),
+                        &recovery,
                         trace,
                     )
                     .await?;
@@ -462,42 +530,8 @@ pub(crate) async fn produce_chain(
                     }
                     Ok(produced.completion)
                 };
-                let (result, expired) = {
-                    tokio::pin!(attempt);
-                    let recovery = async {
-                        let Some(until) = recovery_deadline else {
-                            return std::future::pending::<()>().await;
-                        };
-                        loop {
-                            let notified = state.readiness.notified();
-                            if state.recovery_ready.load(Ordering::Acquire) {
-                                return std::future::pending::<()>().await;
-                            }
-                            tokio::select! {
-                                biased;
-                                _ = notified => {}
-                                _ = tokio::time::sleep_until(until) => return,
-                            }
-                        }
-                    };
-                    tokio::select! {
-                        biased;
-                        result = &mut attempt => (result, None),
-                        _ = recovery => {
-                            if state.cancel() {
-                                state.expire_published(attempt.as_mut(), ApiError::timeout()).await;
-                                (Err(ApiError::timeout()), Some(crate::execution::attempt::DeadlineReason::Recovery))
-                            } else { (attempt.await, None) }
-                        },
-                        _ = tokio::time::sleep_until(attempt_deadline) => {
-                            if state.cancel() {
-                                let error = state.timeout_error();
-                                state.expire_published(attempt.as_mut(), error).await;
-                                (Err(error), Some(crate::execution::attempt::DeadlineReason::Attempt))
-                            } else { (attempt.await, None) }
-                        },
-                    }
-                };
+                let (result, expired) =
+                    drive_attempt(attempt, state, attempt_deadline, &recovery).await;
                 if let Some(reason) = expired {
                     trace
                         .report
@@ -550,11 +584,8 @@ pub(crate) async fn produce_chain(
                             .as_ref()
                             .map_or_else(Instant::now, |failure| failure.at);
                         let until = (observed_at + recovery_budget).min(deadline);
-                        let retry = ordinal == 1
-                            && retry_capable
-                            && runtime.is_some()
+                        let retry = matches!(recovery, Recovery::Eligible)
                             && error.recovery.retryable
-                            && !recovery_budget.is_zero()
                             && !state.published.load(Ordering::Acquire)
                             && Instant::now() < until;
                         trace.end_candidate(
@@ -581,7 +612,10 @@ pub(crate) async fn produce_chain(
                         if Instant::now() >= until {
                             break 'sends error;
                         }
-                        recovery_deadline = Some(until);
+                        recovery = Recovery::Retry {
+                            until,
+                            ready: AtomicBool::new(false),
+                        };
                     }
                 }
             }
@@ -764,6 +798,36 @@ pub(crate) async fn run(
         trace,
     )
     .await
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn recovery_expiry_beats_first_readiness_on_the_same_poll() {
+    for clipped in [false, true] {
+        let state = Status::default();
+        let now = Instant::now();
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let recovery = Recovery::Retry {
+            until: now + Duration::from_secs(1),
+            ready: AtomicBool::new(false),
+        };
+        let attempt = async {
+            receive.await.unwrap();
+            recovery.mark_ready(&Trace::new(None))?;
+            std::future::pending::<Result<(), ApiError>>().await
+        };
+        let attempt_deadline = now + Duration::from_secs(if clipped { 1 } else { 30 });
+        let work = drive_attempt(attempt, &state, attempt_deadline, &recovery);
+        tokio::pin!(work);
+        assert!(futures_util::poll!(&mut work).is_pending());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        send.send(()).unwrap();
+        let std::task::Poll::Ready((Err(error), _)) = futures_util::poll!(&mut work) else {
+            panic!("late readiness must not disable recovery expiry");
+        };
+        assert_eq!(error, ApiError::timeout());
+        assert!(recovery.deadline().is_some());
+    }
 }
 
 #[cfg(test)]

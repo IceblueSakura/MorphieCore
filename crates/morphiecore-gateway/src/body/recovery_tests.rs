@@ -254,11 +254,27 @@ async fn recovery_clock_stops_at_content_not_headers_or_lifecycle_and_keeps_heal
                         events[..3].concat()
                     };
                     wire_tx.send(Ok(prefix.into())).await.unwrap();
-                    tokio::select! {
-                        result = &mut producer => panic!("content cannot finalize JSON: {:?}", result.err()),
-                        _ = state.readiness.notified() => {}
-                    }
-                    assert!(state.recovery_ready.load(Ordering::Acquire));
+                    let milestone = if mode == "empty" {
+                        "gateway.upstream.terminal"
+                    } else {
+                        "gateway.client.first_projected_content"
+                    };
+                    let records = &signals.as_ref().unwrap().1;
+                    bounded(std::future::poll_fn(|cx| {
+                        if let Poll::Ready(result) = producer.as_mut().poll(cx) {
+                            panic!("content cannot finalize JSON: {:?}", result.err());
+                        }
+                        if records
+                            .milestones()
+                            .iter()
+                            .any(|event| event["name"] == milestone)
+                        {
+                            Poll::Ready(())
+                        } else {
+                            Poll::Pending
+                        }
+                    }))
+                    .await;
                     assert!(
                         !state.published.load(Ordering::Acquire),
                         "buffered JSON stays private"

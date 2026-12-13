@@ -83,8 +83,6 @@ pub(super) struct Status {
     /// Explicit wait attribution; the last trace stage is not a wait state.
     pub(super) waiting_upstream: AtomicBool,
     pub(super) failures: Mutex<FailureState>,
-    pub(super) recovery_ready: AtomicBool,
-    pub(super) readiness: tokio::sync::Notify,
     /// Failure an outer deadline or shutdown asks a published attempt to frame.
     expiry: Mutex<Option<ApiError>>,
     expired: tokio_util::sync::CancellationToken,
@@ -144,10 +142,6 @@ impl Status {
             self.expire(error);
             let _ = tokio::time::timeout(FAILURE_HANDOFF, work).await;
         }
-    }
-    pub(super) fn ready(&self) {
-        self.recovery_ready.store(true, Ordering::Release);
-        self.readiness.notify_waiters();
     }
     pub(super) fn retain_attempt(&self, error: ApiError) {
         let failures = self.take_failures(Some(error));

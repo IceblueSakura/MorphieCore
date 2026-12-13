@@ -1,4 +1,5 @@
 //! One attempt's bounded upstream I/O and semantic projection, never candidate selection.
+use super::exchange::Recovery;
 use crate::{
     ApiError, BoundCandidate, BoundEntry, Limits,
     body::{Lane, send_frames},
@@ -23,8 +24,7 @@ pub(crate) struct Produced {
     pub completion: Completion,
     pub successor: Option<Request>,
 }
-/// While another candidate could still answer, lifecycle-only frames wait for the
-/// first content so a pre-content upstream failure can fail over unseen.
+/// Hold lifecycle-only frames while a same-target retry is possible.
 const HOLD_BYTES: usize = 64 << 10;
 const HOLD_TIME: std::time::Duration = std::time::Duration::from_secs(20);
 fn lifecycle_only(event: &crate::semantic::task::generation::StreamEvent) -> bool {
@@ -124,11 +124,12 @@ async fn produce(
     attempt: &mut Attempt,
     delivery: &mut ResponseDelivery,
     lane: &Lane<'_>,
-    hold: bool,
+    recovery: &Recovery,
     limit: usize,
     trace: &mut Trace,
 ) -> Result<Completion, ApiError> {
     let stream = delivery.is_streaming();
+    let hold = matches!(recovery, Recovery::Eligible);
     let retry_after = crate::error::retry_after(upstream.headers());
     let json = attempt.static_body().is_some();
     let mut capture = trace.capture.as_ref().map(|capture| {
@@ -257,7 +258,7 @@ async fn produce(
                 return Err(failure);
             }
             if attempt.recovery_ready_terminal() {
-                lane.state.ready();
+                recovery.mark_ready(trace)?;
             }
             if used == 0 {
                 return Err(ApiError::upstream());
@@ -274,7 +275,7 @@ async fn produce(
                     batches.map_err(projection_failed(trace, ConversionBoundary::EventProject))?;
                 trace.projected_content(delivery.content_ready());
                 if delivery.content_ready() {
-                    lane.state.ready();
+                    recovery.mark_ready(trace)?;
                 }
                 // Handoff each drained run before encoding a following barrier:
                 // a later target error must not erase validated pending content.
@@ -309,7 +310,7 @@ async fn produce(
                     .map_err(projection_failed(trace, ConversionBoundary::EventProject))?;
                 trace.projected_content(delivery.content_ready());
                 if delivery.content_ready() {
-                    lane.state.ready();
+                    recovery.mark_ready(trace)?;
                 }
             }
         }
@@ -396,7 +397,7 @@ async fn produce(
         }
     };
     if matches!(completion, Completion::Eligible) {
-        lane.state.ready();
+        recovery.mark_ready(trace)?;
     }
     trace.stage(Stage::Projection);
     if stream {
@@ -483,7 +484,7 @@ pub(crate) async fn produce_candidate(
     upstream: Response,
     limits: &Limits,
     lane: &Lane<'_>,
-    hold: bool,
+    recovery: &Recovery,
     trace: &mut Trace,
 ) -> Result<Produced, ApiError> {
     let status = upstream.status().as_u16();
@@ -656,7 +657,7 @@ pub(crate) async fn produce_candidate(
             &mut attempt,
             &mut delivery,
             lane,
-            hold,
+            recovery,
             limit,
             trace,
         );
@@ -750,7 +751,7 @@ mod tests {
             &mut attempt,
             &mut delivery,
             &lane,
-            true,
+            &Recovery::Eligible,
             1 << 20,
             &mut trace,
         )
@@ -956,7 +957,7 @@ mod tests {
                     &mut attempt,
                     &mut delivery,
                     &lane,
-                    false,
+                    &Recovery::Disabled,
                     1 << 20,
                     &mut trace,
                 );

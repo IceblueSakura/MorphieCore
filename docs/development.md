@@ -116,6 +116,8 @@ Check the graph: `Cancel` before `Queue` prevents queueing, `Queue â†’ Cancel â†
 
 When covered code changes, compare all writers and lock boundaries against the model's sync commit. Run the original model first, update it to match the code, and replay unexpected counterexamples against Rust. Keep feasible failures as regression tests. Advance the sync commit only after checking both winners, the negative control and the corresponding [revocation](../crates/morphiecore-gateway/src/body/tests.rs) and [acceptance](../crates/morphiecore-gateway/src/tests/affinity.rs) tests. A passing model covers only its stated bounds.
 
+The separate [Recovery model](../tests/formal/recovery/Recovery.tla) checks the [same-target retry](architecture/runtime-and-routing.md#bounded-same-target-retry) in [Generation exchange](../crates/morphiecore-gateway/src/generation/exchange.rs). It records the target, publication flag and previous dispatch phase at each send. Time has two regions: before expiry and at or after expiry. Use the same disposable shell procedure with `tests/formal/recovery/Recovery.{tla,cfg}` and `tlc Recovery.tla`. Removing `~published` from `Send` must violate `SerialSameTarget`; removing `~due` from `Ready` must violate `NoLateReadiness`. Rust tests cover timer arbitration, actual request reuse, delayed EOF, trailing failure and cancellation. Neither model checks transport or health settlement.
+
 ### SDK loopback gate
 
 Select stateless consumers only while the [stateful freeze](architecture/history-and-replay.md#stateful-history) applies.
