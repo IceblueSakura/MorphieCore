@@ -102,10 +102,12 @@ Paths inside `gateway.json` resolve relative to `gateway.json`, not the process 
 | `delivery` | `delta_coalescing: {"max_delay_ms":50,"max_pending_bytes":16384}` | Delay 1–100 ms, pending bytes 1024–1048576; see [Delta coalescing](#delta-coalescing) |
 | `delivery` | `ffmpeg: null` | Absolute path to trusted FFmpeg binary for non-native image/audio transcoding; see [Media format transcoding](#media-format-transcoding) |
 | `resources` | `concurrency: 16` | 1–256; body collection occupies a permit |
-| `resources` | `request_bytes: 33554432`, `response_bytes: 67108864` | Each 1–67108864 bytes; intersect with endpoint/task limits. Too small to publish discovery rejects startup |
+| `resources` | `request_bytes: 33554432`, `response_bytes: 67108864` | Each 1–67108864 bytes. See scope below. Too small to publish discovery rejects startup |
 | `resources` | `body_timeout_ms: 60000` | 1–60000 ms; upload ceiling within the total request budget |
 
-Inner ceilings remain code-owned: compiled Generation attempts retain a 1-hour ceiling, standalone tasks retain 120 s (with Transcription's independent 4 MiB upload cap), and OAuth HTTP retains 30 s total / 10 s connect timeouts. Decoded static images default to 2 MiB per image / 2 MiB aggregate at the gateway (semantic ceiling 8 MiB); binary Speech defaults to 8 MiB (semantic ceiling 16 MiB). Raising an outer limit does not enlarge these inner bounds. See [Limits](../../crates/morphiecore-gateway/src/startup/limits.rs) and [stateful history](../architecture/history-and-replay.md#stateful-history).
+`request_bytes` bounds incoming JSON and the whole [vision file upload](api-reference.md#vision-files). Direct multipart image edits and transcriptions have independent envelope limits (8 MiB + 256 KiB and 4 MiB + 64 KiB respectively). Lowering `request_bytes` does not reduce those two limits. It is not a universal cap on re-encoded upstream requests: for example, file uploads add a fresh boundary and explicit expiry. `response_bytes` intersects with endpoint and task limits on upstream reads.
+
+Catalog exchange ceilings are 1 hour for Generation, 120 s for Embeddings, Images, Speech and Transcription, and 60 s for Decision, Video and native Files exchanges. OAuth HTTP retains 30 s total / 10 s connect timeouts. Decoded static images default to 2 MiB per image / 2 MiB aggregate at the gateway (semantic ceiling 8 MiB); binary Speech defaults to 8 MiB (semantic ceiling 16 MiB). Raising an outer limit does not enlarge these inner bounds. See [Limits](../../crates/morphiecore-gateway/src/startup/limits.rs) and [stateful history](../architecture/history-and-replay.md#stateful-history).
 
 Inspect available bindings without configuration or credentials, or validate/explain a setup without starting listeners:
 
