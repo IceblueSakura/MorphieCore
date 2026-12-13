@@ -76,18 +76,6 @@ async fn flush_pending(
 
     send_frames(lane, delivery, frames, trace).await
 }
-/// A classified upstream failure: it may fail over while unpublished; after
-/// publication it still reaches the client as the protocol's failure frame.
-async fn fail_classified(
-    lane: &Lane<'_>,
-    delivery: &mut ResponseDelivery,
-    failure: ApiError,
-    trace: &mut Trace,
-) -> Result<Completion, ApiError> {
-    lane.state.observe_failure(failure);
-    deliver_failure(lane, delivery, failure, trace).await?;
-    Err(failure)
-}
 /// After publication every failure ends with one protocol error frame, after
 /// any validated pending content. Unpublished, non-streaming, already framed
 /// or finalized deliveries send nothing here.
@@ -231,7 +219,8 @@ async fn produce(
                     }) else {
                         return Err(ApiError::malformed());
                     };
-                    return fail_classified(lane, delivery, failure, trace).await;
+                    lane.state.observe_failure(failure);
+                    return Err(failure);
                 }
             };
             if attempt.has_terminal() {
@@ -345,7 +334,8 @@ async fn produce(
                     false,
                     trace,
                 );
-                return fail_classified(lane, delivery, failure, trace).await;
+                lane.state.observe_failure(failure);
+                return Err(failure);
             }
             return Err(ApiError::malformed());
         }
@@ -385,7 +375,7 @@ async fn produce(
                 return Err(failure);
             }
             if !delivery.carries_failed_responses() {
-                return fail_classified(lane, delivery, failure, trace).await;
+                return Err(failure);
             }
         }
     }
@@ -679,7 +669,7 @@ pub(crate) async fn produce_candidate(
         }
     };
     if let Err(error) = result {
-        // An unpublished failed attempt must not acquire commitment by flushing.
+        // One handoff budget covers both pending content and the failure frame.
         let _ = tokio::time::timeout(
             crate::body::FAILURE_HANDOFF,
             deliver_failure(lane, &mut delivery, error, trace),

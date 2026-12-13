@@ -136,12 +136,6 @@ impl Status {
             let _ = tokio::time::timeout(FAILURE_HANDOFF, work).await;
         }
     }
-    pub(super) fn final_accepted(&self) -> bool {
-        matches!(
-            self.handoff.lock().expect("body handoff").final_frame,
-            FinalHandoff::Accepted
-        )
-    }
     pub(super) fn ready(&self) {
         self.recovery_ready.store(true, Ordering::Release);
         self.readiness.notify_waiters();

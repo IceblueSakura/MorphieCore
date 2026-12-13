@@ -589,9 +589,9 @@ pub(crate) async fn produce_chain(
         };
         health.failed(error);
         drop(health);
-        if state.final_accepted() {
-            // No more I/O may follow final acceptance, including optional hint
-            // normalization. The completion checks remain authoritative.
+        if state.published.load(Ordering::Acquire) {
+            // Published headers cannot carry a new hint. Do not wait for
+            // credential availability after the bounded failure handoff.
             return Err(error);
         }
         return Err(downstream_failure(error, runtime.as_deref(), &route_targets, limits).await);

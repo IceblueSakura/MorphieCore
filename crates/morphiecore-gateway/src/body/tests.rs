@@ -119,7 +119,10 @@ async fn revoking_the_queued_final_frame_prevents_ack_even_with_a_live_sender() 
     assert!(status.cancel());
     assert!(output.next().await.unwrap().is_err());
     assert!(worker.await.unwrap().is_err());
-    assert!(!status.final_accepted());
+    assert!(matches!(
+        status.handoff.lock().unwrap().final_frame,
+        FinalHandoff::Revoked
+    ));
 }
 
 #[tokio::test]
@@ -506,6 +509,10 @@ async fn upstream_failures_reach_clients_as_agent_error_classes() {
         }
     }
 }
+const CHAT_CHUNK_ERROR: &[u8] = br#"data: {"id":"chunk","object":"chat.completion.chunk","created":1,"model":"private","error":{"code":429,"message":"private upstream detail"},"choices":[{"index":0,"delta":{"content":""},"finish_reason":"error"}]}
+
+"#;
+
 #[tokio::test]
 async fn chat_in_band_stream_errors_keep_their_agent_error_class() {
     use axum::response::IntoResponse;
@@ -549,13 +556,9 @@ async fn chat_in_band_stream_errors_keep_their_agent_error_class() {
     ))
     .await
     .unwrap();
-    tx.send(Ok(Bytes::from_static(
-        br#"data: {"id":"chunk","object":"chat.completion.chunk","created":1,"model":"private","error":{"code":429,"message":"private upstream detail"},"choices":[{"index":0,"delta":{"content":""},"finish_reason":"error"}]}
-
-"#,
-    )))
-    .await
-    .unwrap();
+    tx.send(Ok(Bytes::from_static(CHAT_CHUNK_ERROR)))
+        .await
+        .unwrap();
     drop(tx);
     let mut body = response.into_body().into_data_stream();
     let mut seen = vec![];
@@ -567,6 +570,50 @@ async fn chat_in_band_stream_errors_keep_their_agent_error_class() {
     assert!(wire.contains(r#""code":"rate_limit_exceeded""#), "{wire}");
     assert!(!wire.contains("private upstream detail") && !wire.contains("[DONE]"));
 }
+#[tokio::test(start_paused = true)]
+async fn classified_stream_failure_bounds_handoff_to_a_stalled_reader() {
+    let mut gate = gateway(Limits {
+        concurrency: 1,
+        delta_coalescing: None,
+        ..Limits::default()
+    });
+    // The fixture's default one-second attempt deadline would mask a stalled handoff.
+    let entry = Arc::get_mut(&mut gate.state)
+        .unwrap()
+        .entries
+        .get_mut(&(ClientProtocol::Chat, "fixture-model".into()))
+        .unwrap();
+    Arc::make_mut(&mut Arc::make_mut(entry).candidates[0])
+        .endpoint
+        .execution
+        .timeout_ms = 30_000;
+    let (tx, source, dropped, reads) = upstream(200, "text/event-stream");
+    tx.send(Ok(frames()[..2].concat().into())).await.unwrap();
+    let response = response(
+        &gate,
+        source,
+        true,
+        Instant::now() + Duration::from_secs(30),
+    )
+    .await
+    .unwrap();
+    let mut body = response.into_body().into_data_stream();
+    while !String::from_utf8_lossy(&body.next().await.unwrap().unwrap()).contains("old ") {}
+
+    // Keep the body open without polling the failure frame.
+    tx.send(Ok(Bytes::from_static(CHAT_CHUNK_ERROR)))
+        .await
+        .unwrap();
+    tokio::time::timeout(FAILURE_HANDOFF + Duration::from_millis(10), async {
+        dropped.await.unwrap();
+        let _permit = gate.state.permits.acquire().await.unwrap();
+    })
+    .await
+    .expect("a stalled reader must not retain the exchange until the attempt deadline");
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    assert!(body.next().await.unwrap().is_err());
+}
+
 #[tokio::test]
 async fn failed_responses_reach_chat_clients_as_classified_failures() {
     use axum::response::IntoResponse;
