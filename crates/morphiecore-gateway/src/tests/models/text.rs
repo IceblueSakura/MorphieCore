@@ -316,6 +316,26 @@ fn descriptor(entry: BoundEntry) -> Value {
 }
 
 #[test]
+fn blocked_text_baseline_does_not_borrow_another_candidates_capabilities() {
+    let gate = crate::tests::support::gateway(Limits::default());
+    let mut entry = gate.state.entries[&(ClientProtocol::Chat, "fixture-model".into())]
+        .as_ref()
+        .clone();
+    let mut blocked = entry.candidates[0].as_ref().clone();
+    entry.candidates.truncate(1);
+    assert_eq!(
+        descriptor(entry.clone())["features"]["function_tools"]["state"],
+        "faithful"
+    );
+    blocked.endpoint.execution.request_body_limit = 1;
+    entry.candidates.push(Arc::new(blocked));
+    let value = descriptor(entry);
+    assert_eq!(value["input"]["text"]["state"], "not_assessed");
+    assert_eq!(value["output"]["text"], value["input"]["text"]);
+    assert_eq!(value["features"]["function_tools"]["state"], "not_assessed");
+}
+
+#[test]
 fn text_contract_intersects_source_efforts_and_comparable_limits_without_inventing_defaults() {
     use crate::protocol::reasoning::ReasoningHistory;
     use crate::semantic::task::generation::EffortLevel::{High, Low};

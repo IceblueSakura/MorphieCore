@@ -1,7 +1,8 @@
 //! Finite source-domain declarations checked by the real admission and target projectors.
 //! A declaration covers the documented simple domain, not arbitrary schemas or combinations.
 use crate::{
-    BoundEntry, execution,
+    BoundCandidate, BoundEntry, execution,
+    execution::attempt::RequestProjection,
     protocol::{
         ClientProtocol, GenerationRequestEnvelope,
         conversion::generation::{Change, Field},
@@ -263,7 +264,11 @@ impl Interface {
         } else {
             vec!["json"]
         };
-        let assess = |case| assess(entry, &delivery_modes, case);
+        let modes: Vec<_> = delivery_modes
+            .iter()
+            .map(|mode| ProbeMode::new(entry, *mode == "sse"))
+            .collect();
+        let assess = |case| assess_case(entry, &modes, case);
         let mut features = BTreeMap::new();
         let mut request_cases = BTreeMap::new();
         for (name, case) in [
@@ -278,7 +283,7 @@ impl Interface {
             ("json_schema_output", Case::JsonSchema),
             ("max_output_tokens", Case::MaximumOutput),
         ] {
-            let (effective, admission, _) = assess_case(entry, &delivery_modes, case);
+            let (effective, admission, _) = assess(case);
             features.insert(name, effective);
             request_cases.insert(name, (case.domain(entry.client.protocol()), admission));
         }
@@ -293,7 +298,7 @@ impl Interface {
                 let assessments =
                     ["minimal", "low", "medium", "high", "xhigh", "max"].map(|level| {
                         let (accepted, _, native) = if scope == effort_scope {
-                            assess_case(entry, &delivery_modes, Case::Effort(level))
+                            assess(Case::Effort(level))
                         } else {
                             let absent = Capability::new(State::Unavailable);
                             (absent.clone(), absent.clone(), absent)
@@ -314,7 +319,8 @@ impl Interface {
             })
             .collect();
         let activation = Choices::new(
-            ["enabled", "disabled", "adaptive"].map(|mode| (mode, assess(Case::Activation(mode)))),
+            ["enabled", "disabled", "adaptive"]
+                .map(|mode| (mode, assess(Case::Activation(mode)).0)),
         );
         let history = entry
             .candidates
@@ -345,10 +351,9 @@ impl Interface {
             max_output_tokens: common_limit(|limits| limits.maximum_output_tokens),
             output_token_accounting: "not_assessed",
         };
-        let input = super::media::input(entry, &delivery_modes);
-        let output = super::media::Output {
-            text: assess(Case::Text),
-        };
+        let text = assess(Case::Text).0;
+        let input = super::media::input(text.clone(), |case| assess(Case::Image(case)).0);
+        let output = super::media::Output { text };
         let agent_defaults = DefaultRequests::from_bound(entry, &delivery_modes, request_bytes);
         let delivery_adaptations = delivery_modes
             .iter()
@@ -397,7 +402,7 @@ impl Interface {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Case {
+enum Case {
     Text,
     Image(super::media::ImageCase),
     Tools(bool),
@@ -434,7 +439,11 @@ impl Case {
             _ => None,
         }
     }
-    fn request(self, entry: &BoundEntry, stream: bool) -> Option<GenerationRequestEnvelope> {
+    fn admitted_request(
+        self,
+        entry: &BoundEntry,
+        stream: bool,
+    ) -> Option<GenerationRequestEnvelope> {
         let protocol = entry.client.protocol();
         // Messages requires an output cap even for a plain text request.
         let cap = entry
@@ -626,17 +635,42 @@ impl Case {
             crate::semantic::context::ConversationContext::independent_request("text-discovery")
                 .ok()?,
         );
+        execution::admit(&entry.public, &request).ok()?;
         Some(request)
     }
 }
 
-pub(super) fn assess(entry: &BoundEntry, modes: &[&str], case: Case) -> Capability {
-    assess_case(entry, modes, case).0
+/// Plain text is the control for every feature probe. Keep its result attached
+/// to this exact candidate and mode, only while constructing one interface.
+struct ProbeMode<'a> {
+    stream: bool,
+    candidates: Vec<(&'a BoundCandidate, Option<RequestProjection>)>,
+}
+impl<'a> ProbeMode<'a> {
+    fn new(entry: &'a BoundEntry, stream: bool) -> Self {
+        let base = Case::Text.admitted_request(entry, stream);
+        let candidates = entry
+            .candidates
+            .iter()
+            .map(|candidate| {
+                let baseline = base.as_ref().and_then(|base| {
+                    execution::plan::project_candidate(
+                        &candidate.endpoint,
+                        base,
+                        Some(&entry.client),
+                    )
+                    .ok()
+                });
+                (candidate.as_ref(), baseline)
+            })
+            .collect();
+        Self { stream, candidates }
+    }
 }
 /// Derive effective support and request admission from the same projection.
 fn assess_case(
     entry: &BoundEntry,
-    modes: &[&str],
+    modes: &[ProbeMode<'_>],
     case: Case,
 ) -> (Capability, Capability, Capability) {
     let negative = |state| {
@@ -649,36 +683,29 @@ fn assess_case(
     let assessments: Vec<_> = modes
         .iter()
         .flat_map(|mode| {
-            let stream = *mode == "sse";
-            let base = Case::Text.request(entry, stream);
-            let request = case.request(entry, stream);
-            entry.candidates.iter().map(move |candidate| {
-                let Some(base) = &base else {
-                    return negative(State::NotAssessed);
-                };
+            let request = match case {
+                Case::Text => None,
+                _ => case.admitted_request(entry, mode.stream),
+            };
+            mode.candidates.iter().map(move |(candidate, baseline)| {
                 // A blocked plain request must not make every unrelated feature look unavailable.
-                if execution::admit(&entry.public, base).is_err() {
-                    return negative(State::NotAssessed);
-                }
-                let Ok(baseline) = execution::plan::project_candidate(
-                    &candidate.endpoint,
-                    base,
-                    Some(&entry.client),
-                ) else {
+                let Some(baseline) = baseline else {
                     return negative(State::NotAssessed);
                 };
-                let Some(request) = &request else {
-                    return negative(State::Unavailable);
-                };
-                if execution::admit(&entry.public, request).is_err() {
-                    return negative(State::Unavailable);
-                }
-                let Ok(projection) = execution::plan::project_candidate(
-                    &candidate.endpoint,
-                    request,
-                    Some(&entry.client),
-                ) else {
-                    return negative(State::Unavailable);
+                let projection = if matches!(case, Case::Text) {
+                    baseline
+                } else {
+                    let Some(request) = &request else {
+                        return negative(State::Unavailable);
+                    };
+                    &match execution::plan::project_candidate(
+                        &candidate.endpoint,
+                        request,
+                        Some(&entry.client),
+                    ) {
+                        Ok(projection) => projection,
+                        Err(_) => return negative(State::Unavailable),
+                    }
                 };
                 let mut ineffective = matches!(case, Case::Activation(_) | Case::Effort(_))
                     && baseline.value() == projection.value();

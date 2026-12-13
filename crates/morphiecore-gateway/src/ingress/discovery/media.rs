@@ -1,6 +1,6 @@
 //! Finite image carrier domains, not a claim about arbitrary media or image decoder limits.
-use super::contract::{Capability, Case, assess};
-use crate::{BoundEntry, protocol::ClientProtocol};
+use super::contract::Capability;
+use crate::protocol::ClientProtocol;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -26,7 +26,7 @@ struct ImageDomain {
     capability: Capability,
 }
 
-pub(super) fn input(entry: &BoundEntry, modes: &[&str]) -> Input {
+pub(super) fn input(text: Capability, assess: impl Fn(ImageCase) -> Capability) -> Input {
     let mut image = Vec::new();
     for tool_result in [false, true] {
         for inline in [true, false] {
@@ -45,7 +45,7 @@ pub(super) fn input(entry: &BoundEntry, modes: &[&str]) -> Input {
                         auto,
                         mime,
                     };
-                    let capability = assess(entry, modes, Case::Image(case));
+                    let capability = assess(case);
                     if !capability.positive() {
                         continue;
                     }
@@ -66,10 +66,7 @@ pub(super) fn input(entry: &BoundEntry, modes: &[&str]) -> Input {
             }
         }
     }
-    Input {
-        text: assess(entry, modes, Case::Text),
-        image,
-    }
+    Input { text, image }
 }
 
 #[derive(Clone, Copy)]
