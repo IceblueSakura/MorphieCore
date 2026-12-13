@@ -159,6 +159,33 @@ fn messages_format_is_an_unnamed_strict_schema_with_native_and_openai_carriers()
 }
 
 #[test]
+fn direct_messages_schema_name_loss_depends_on_source_presence() {
+    use morphiecore::protocol::{anthropic::messages::Profile, native::ReplayTarget};
+    let target = ReplayTarget::new("synthetic", "synthetic").unwrap();
+    let format = json!({"type":"json_schema","schema":schema()});
+    let named = GenerationCodec::new(GenerationApi::Responses, Dialect::Standard, None)
+        .decode_client_request(json!({"model":"m","input":"go","max_output_tokens":8,
+            "text":{"format":{"type":"json_schema","name":"answer","schema":schema(),"strict":true}}})
+            .to_string().as_bytes()).unwrap();
+    for (input, omissions) in [(messages(json!({"format":format})).unwrap(), 0), (named, 1)] {
+        let before = input.clone();
+        let encoded = Profile::AdaptiveTextTools
+            .encode_generation_request(&input.task.semantic, &input.task.fidelity, &target)
+            .unwrap();
+        assert_eq!(encoded.value["output_config"], json!({"format": format}));
+        assert_eq!(
+            encoded
+                .evidence
+                .iter()
+                .filter(|effect| effect.rule() == "messages.omit-schema-name.v1")
+                .count(),
+            omissions
+        );
+        assert_eq!(input, before);
+    }
+}
+
+#[test]
 fn unknown_and_natively_unrepresentable_formats_fail() {
     assert!(messages(json!({"format":{"type":"json_object"}})).is_err());
     assert!(messages(json!({"format":{"type":"json_schema","schema":true}})).is_err());

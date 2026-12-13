@@ -205,8 +205,6 @@ pub enum RequestRule {
     /// Claude 5.x models reject non-default `temperature` and `top_p`.
     OmitSampling,
     ProjectCallIds,
-    /// A Messages output format has no name; OpenAI requires one as a label.
-    OmitSchemaName,
 }
 impl RequestRule {
     pub fn effect(self, request: &GenerationRequest) -> crate::conversion::generation::Effect {
@@ -217,7 +215,6 @@ impl RequestRule {
             Self::OmitMessagePhase => (Field::MessagePhase, Change::Omit),
             Self::OmitPrediction => (Field::Prediction, Change::Omit),
             Self::OmitSampling => (Field::Sampling, Change::Omit),
-            Self::OmitSchemaName => (Field::SchemaName, Change::Omit),
             Self::OmitVerbosity => (Field::Verbosity, Change::Omit),
             Self::ProjectCallIds => (Field::ToolCallIdentity, Change::Normalize),
             Self::SummarizeReasoning => (Field::ReasoningSummary, Change::Approximate),
@@ -243,7 +240,6 @@ impl RequestRule {
             Self::ProjectCallIds => {
                 crate::lowering::disposition::Rule::MESSAGES_PROJECT_CALL_IDS.id
             }
-            Self::OmitSchemaName => crate::lowering::disposition::MESSAGES_SCHEMA_NAME.id,
         }
     }
 }
@@ -611,12 +607,7 @@ pub(in crate::anthropic::messages) fn project(
             ..
         }) => return Err(unsupported()),
         // Messages output is always constrained, which satisfies any OpenAI `strict`.
-        Some(OutputConstraint::JsonSchema { name, schema, .. }) => {
-            if name.is_some() {
-                rules.insert(RequestRule::OmitSchemaName);
-            }
-            Presence::Value(schema.clone())
-        }
+        Some(OutputConstraint::JsonSchema { schema, .. }) => Presence::Value(schema.clone()),
     };
     let output_config = if effort.is_absent() && format.is_absent() {
         Presence::Absent

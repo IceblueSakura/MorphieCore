@@ -533,8 +533,17 @@ impl<'a> Target<'a> {
                 },
             );
         }
+        table.set(
+            SchemaName,
+            match self {
+                Target::OpenAi(_, _) => Disposition::Native,
+                Target::Messages(_) => Disposition::Omit(super::disposition::MESSAGES_SCHEMA_NAME),
+                Target::Interactions(_) => {
+                    Disposition::Omit(super::disposition::INTERACTIONS_SCHEMA_NAME)
+                }
+            },
+        );
         if let Target::OpenAi(api, contract) = self {
-            table.set(SchemaName, Disposition::Native);
             if api == GenerationApi::Responses && !contract.adaptation.rules.hooks.bailian_requests
             {
                 table.set(ReasoningContext, Disposition::Native);
@@ -1084,28 +1093,7 @@ fn project_semantic_with_table<'a>(
         );
         evidence.extend(groups.evidence);
     }
-    if matches!(target, Target::OpenAi(_, _)) {
-        semantic = with_schema_name(semantic)?.0;
-    } else {
-        let rule = match target {
-            Target::Messages(_) => super::disposition::MESSAGES_SCHEMA_NAME,
-            Target::Interactions(_) => super::disposition::INTERACTIONS_SCHEMA_NAME,
-            Target::OpenAi(_, _) => unreachable!(),
-        };
-        table.set(Feature::SchemaName, Disposition::Omit(rule));
-        let mut settings = semantic.settings().clone();
-        if let Some(OutputConstraint::JsonSchema { name, .. }) = &mut settings.text.format
-            && name.take().is_some()
-        {
-            semantic = Cow::Owned(
-                semantic
-                    .into_owned()
-                    .with_settings(settings)
-                    .map_err(CodecError::from)?,
-            );
-            evidence.push(rule.effect(ConversionBoundary::RequestProject));
-        }
-    }
+    let semantic = project_schema_name(semantic, table.get(Feature::SchemaName), &mut evidence)?;
     let semantic = semantic_projection::project_tool_result_errors(semantic, table, &mut evidence)?;
     tool_delivery.retain_declared(semantic.as_ref());
     crate::anthropic::messages::check_signed_configuration_prefix(source, &semantic)?;
@@ -1441,32 +1429,31 @@ pub fn project_with_delivery<'a>(
 
 /// OpenAI requires a schema name; Messages and Gemini formats have none. The fixed
 /// name is a wire label, not a new semantic output constraint.
-fn with_schema_name(
-    request: Cow<'_, crate::semantic::task::generation::GenerationRequest>,
-) -> Result<
-    (
-        Cow<'_, crate::semantic::task::generation::GenerationRequest>,
-        bool,
-    ),
-    CodecError,
-> {
-    use crate::semantic::{task::generation::OutputConstraint, value::Text};
-    if !matches!(
-        request.settings().text.format,
-        Some(OutputConstraint::JsonSchema { name: None, .. })
-    ) {
-        return Ok((request, false));
-    }
+fn project_schema_name<'a>(
+    request: Cow<'a, GenerationRequest>,
+    disposition: Disposition,
+    evidence: &mut EvidenceDelta,
+) -> Result<Cow<'a, GenerationRequest>, CodecError> {
+    use crate::semantic::value::Text;
+    let OutputConstraint::JsonSchema { name, .. } = request.output() else {
+        return Ok(request);
+    };
+    let projected = match (disposition, name) {
+        (Disposition::Native, None) => {
+            Some(Text::new("response", "schema name", 64).expect("static name"))
+        }
+        (Disposition::Omit(rule), Some(_)) => {
+            evidence.push(rule.effect(ConversionBoundary::RequestProject));
+            None
+        }
+        _ => return Ok(request),
+    };
     let mut settings = request.settings().clone();
-    let Some(OutputConstraint::JsonSchema {
-        name: name @ None, ..
-    }) = &mut settings.text.format
-    else {
+    let Some(OutputConstraint::JsonSchema { name, .. }) = &mut settings.text.format else {
         unreachable!("checked schema name");
     };
-    *name = Some(Text::new("response", "schema name", 64).expect("static name"));
-    let request = request.into_owned().with_settings(settings)?;
-    Ok((Cow::Owned(request), true))
+    *name = projected;
+    Ok(Cow::Owned(request.into_owned().with_settings(settings)?))
 }
 
 #[cfg(test)]
