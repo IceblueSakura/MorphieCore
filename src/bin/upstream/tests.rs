@@ -28,7 +28,7 @@ fn shared_metadata_selects_targets_without_cli_endpoint_overrides() {
     let plan = command(&["models", "deepseek"]).plan().unwrap();
     assert_eq!(plan.provider.origin.as_str(), "https://api.deepseek.com");
     assert_eq!(plan.path.as_str(), "/models");
-    assert!(plan.body.is_none());
+    assert!(plan.probe.is_none());
     let plan = command(&[
         "probe",
         "deepseek",
@@ -41,7 +41,7 @@ fn shared_metadata_selects_targets_without_cli_endpoint_overrides() {
     .unwrap();
     assert_eq!(plan.path.as_str(), "/beta/chat/completions");
     assert_eq!(
-        plan.body.unwrap(),
+        plan.probe.unwrap().body,
         json!({"model":"not-in-catalog","messages":[{"role":"user","content":"Reply with the single word OK."}],"stream":false})
     );
     let plan = command(&[
@@ -55,7 +55,7 @@ fn shared_metadata_selects_targets_without_cli_endpoint_overrides() {
     .plan()
     .unwrap();
     assert_eq!(
-        plan.body.unwrap(),
+        plan.probe.unwrap().body,
         json!({"model":"new-model","input":[{"role":"user","content":"Reply with the single word OK."}],"stream":true,"store":false})
     );
     for args in [
@@ -91,7 +91,7 @@ fn shared_metadata_selects_targets_without_cli_endpoint_overrides() {
     .plan()
     .unwrap();
     assert_eq!(api_key.provider.origin.as_str(), "https://api.openai.com");
-    assert_eq!(api_key.body.unwrap()["stream"], false);
+    assert_eq!(api_key.probe.unwrap().body["stream"], false);
     for args in [
         vec!["models", "deepseek"],
         vec!["models", "openai", "--api-key", "one"],
@@ -127,7 +127,7 @@ fn native_probe_paths_and_headers_follow_the_shared_entries() {
             .unwrap();
         assert_eq!(plan.path.as_str(), path);
         assert_eq!(plan.auth, auth);
-        assert_eq!(plan.body, Some(body));
+        assert_eq!(plan.probe.unwrap().body, body);
     }
     for model in ["", "x y", "x\ny"] {
         assert!(
@@ -137,6 +137,23 @@ fn native_probe_paths_and_headers_follow_the_shared_entries() {
         );
     }
 }
+fn probe(bytes: &[u8], protocol: Protocol) -> Result<Value, Error> {
+    wire::prepare(protocol, "new", false)?.complete(bytes)
+}
+
+#[test]
+fn google_decision_rejects_contradictory_reports() {
+    let answer = json!({"type":"noul","noul":0.9,"confidence":0.9});
+    for invalid in [
+        json!({"answers":{"0":answer},"prompt_feedback":{"block_reason":"safety"}}),
+        json!({"answers":{"0":{"type":"noul","noul":0.9,"confidence":0.1}}}),
+        json!({"answers":{},"prompt_feedback":{"block_reason":"safety"}}),
+        json!({"answers":{"0":answer},"usage":{"total_output_tokens":1}}),
+    ] {
+        assert!(probe(invalid.to_string().as_bytes(), Protocol::GoogleDecisions).is_err());
+    }
+}
+
 #[test]
 fn decision_probe_uses_native_shape_and_requires_the_requested_answer() {
     for (provider, protocol, path, input_key, answer) in [
@@ -159,7 +176,7 @@ fn decision_probe_uses_native_shape_and_requires_the_requested_answer() {
             Protocol::GoogleDecisions,
             "/v1beta/decisions",
             "input",
-            json!({"damaged":{"type":"noul","noul":0.9,"confidence":0.9}}),
+            json!({"0":{"type":"noul","noul":0.9,"confidence":0.9}}),
         ),
     ] {
         let plan = command(&[
@@ -173,12 +190,15 @@ fn decision_probe_uses_native_shape_and_requires_the_requested_answer() {
         .plan()
         .unwrap();
         assert_eq!(plan.path.as_str(), path);
-        let body = plan.body.unwrap();
+        let prepared = plan.probe.unwrap();
+        let body = &prepared.body;
         assert_eq!(body[input_key], "The package arrived with a broken screen.");
         assert!(body.get("stream").is_none());
         let question = if protocol == Protocol::OpenaiDecisions {
             assert_eq!(body["questions"][0]["name"], "damaged");
             &body["questions"][0]
+        } else if protocol == Protocol::GoogleDecisions {
+            &body["questions"]["0"]
         } else {
             &body["questions"]["damaged"]
         };
@@ -188,11 +208,20 @@ fn decision_probe_uses_native_shape_and_requires_the_requested_answer() {
             "input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},
             "output_tokens_details":{"reasoning_tokens":0}
         }});
-        let unbound = native.to_string().replace("damaged", "different");
-        assert!(wire::probe(unbound.as_bytes(), protocol).is_err());
-        let report = wire::probe(native.to_string().as_bytes(), protocol).unwrap();
-        assert_eq!(report["answers"], 1);
-        assert!(report.get("probability").is_none());
+        let key = if protocol == Protocol::GoogleDecisions {
+            r#""0""#
+        } else {
+            r#""damaged""#
+        };
+        let unbound = native.to_string().replace(key, r#""different""#);
+        assert!(probe(unbound.as_bytes(), protocol).is_err());
+        let report = prepared.complete(native.to_string().as_bytes()).unwrap();
+        let kind = if protocol == Protocol::OpenaiDecisions {
+            "predicate"
+        } else {
+            "noul"
+        };
+        assert_eq!(report, json!({"completed":true,"answers":1,"type":kind}));
     }
 }
 
@@ -288,7 +317,7 @@ fn probe_success_requires_text_and_an_honest_terminal() {
         ),
     ] {
         assert_eq!(
-            wire::probe(&serde_json::to_vec(&source).unwrap(), protocol).unwrap(),
+            probe(&serde_json::to_vec(&source).unwrap(), protocol).unwrap(),
             json!({"completed":true,"text_bytes":2})
         );
     }
@@ -298,14 +327,14 @@ fn probe_success_requires_text_and_an_honest_terminal() {
         json!({"status":"failed","output":[]}),
     ] {
         assert!(
-            wire::probe(
+            probe(
                 &serde_json::to_vec(&source).unwrap(),
                 Protocol::OpenaiResponses
             )
             .is_err()
         );
     }
-    assert!(wire::probe(br#"{"choices":[{"message":{"role":"assistant","content":"partial"},"finish_reason":"length"}]}"#,Protocol::OpenaiChat).is_err());
+    assert!(probe(br#"{"choices":[{"message":{"role":"assistant","content":"partial"},"finish_reason":"length"}]}"#,Protocol::OpenaiChat).is_err());
     let terminal = format!(
         "event: response.completed\ndata: {}\n\n",
         json!({"type":"response.completed","response":response()})

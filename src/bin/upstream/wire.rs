@@ -1,8 +1,11 @@
 //! Small native diagnostic contracts, not gateway codecs or model capability claims.
 use super::{Error, PROMPT, Protocol};
 use morphiecore::{
-    protocol::decision::Native,
-    semantic::value::{JsonLimits, parse_json},
+    protocol::decision::{self, Native, gemini},
+    semantic::{
+        task::decision::{Disposition, Evidence, MAX_TEXT_BYTES, Question, QuestionKind, Request},
+        value::{JsonLimits, Text, parse_json},
+    },
     transport::sse::SseDecoder,
 };
 use serde_json::{Value, json};
@@ -11,37 +14,76 @@ const DECISION_EVIDENCE: &str = "The package arrived with a broken screen.";
 const DECISION_INSTRUCTIONS: &str = "Was the item damaged on arrival?";
 const DECISION_ID: &str = "damaged";
 
-pub(super) fn request(protocol: Protocol, model: &str, siwc: bool) -> Value {
-    match protocol {
-        Protocol::OpenaiChat => {
-            json!({"model":model,"messages":[{"role":"user","content":PROMPT}],"stream":false})
-        }
-        Protocol::OpenaiResponses => {
-            json!({"model":model,"input":[{"role":"user","content":PROMPT}],"store":false,"stream":siwc})
-        }
+pub(super) struct Prepared {
+    pub body: Value,
+    expectation: Expectation,
+}
+
+enum Expectation {
+    Chat,
+    Responses,
+    Siwc,
+    Messages,
+    Interactions,
+    Native(Native, decision::Expectation),
+    Gemini(gemini::Expectation),
+}
+
+fn predicate(evidence: fn(Text) -> Evidence) -> Result<Request, Error> {
+    let text = |value| Text::new(value, "diagnostic", MAX_TEXT_BYTES).map_err(|_| Error::Invalid);
+    let question = Question::new(
+        Some(DECISION_ID.into()),
+        Some(text(DECISION_INSTRUCTIONS)?),
+        QuestionKind::Predicate { criteria: None },
+    )
+    .map_err(|_| Error::Invalid)?;
+    Request::new(evidence(text(DECISION_EVIDENCE)?), vec![question]).map_err(|_| Error::Invalid)
+}
+
+pub(super) fn prepare(protocol: Protocol, model: &str, siwc: bool) -> Result<Prepared, Error> {
+    let (body, expectation) = match protocol {
+        Protocol::OpenaiChat => (
+            json!({"model":model,"messages":[{"role":"user","content":PROMPT}],"stream":false}),
+            Expectation::Chat,
+        ),
+        Protocol::OpenaiResponses => (
+            json!({"model":model,"input":[{"role":"user","content":PROMPT}],"store":false,"stream":siwc}),
+            if siwc {
+                Expectation::Siwc
+            } else {
+                Expectation::Responses
+            },
+        ),
         Protocol::Anthropic => {
             // Messages requires max_tokens; other protocols retain their upstream defaults.
-            json!({"model":model,"messages":[{"role":"user","content":PROMPT}],"max_tokens":1024,"stream":false})
+            (
+                json!({"model":model,"messages":[{"role":"user","content":PROMPT}],"max_tokens":1024,"stream":false}),
+                Expectation::Messages,
+            )
         }
-        Protocol::Google => {
-            json!({"model":model,"input":PROMPT,"store":false,"stream":false})
-        }
-        Protocol::OpenaiDecisions => json!({
-            "model":model, "input":DECISION_EVIDENCE,
-            "questions":[{"type":"predicate","name":DECISION_ID,"instructions":DECISION_INSTRUCTIONS}]
-        }),
-        Protocol::TypesafeSystemOne | Protocol::GoogleDecisions => {
-            let field = if protocol == Protocol::TypesafeSystemOne {
-                "state"
+        Protocol::Google => (
+            json!({"model":model,"input":PROMPT,"store":false,"stream":false}),
+            Expectation::Interactions,
+        ),
+        Protocol::OpenaiDecisions | Protocol::TypesafeSystemOne => {
+            let (native, request) = if protocol == Protocol::OpenaiDecisions {
+                (Native::OpenAi, predicate(Evidence::HistoryUserText)?)
             } else {
-                "input"
+                (Native::SystemOne, predicate(Evidence::StateText)?)
             };
-            json!({
-                "model":model, (field):DECISION_EVIDENCE,
-                "questions":{(DECISION_ID):{"type":"noul","instructions":DECISION_INSTRUCTIONS}}
-            })
+            let prepared = native.prepare(request, model).map_err(|_| Error::Invalid)?;
+            (
+                prepared.body,
+                Expectation::Native(native, prepared.expectation),
+            )
         }
-    }
+        Protocol::GoogleDecisions => {
+            let prepared = gemini::prepare(predicate(Evidence::StateText)?, model)
+                .map_err(|_| Error::Invalid)?;
+            (prepared.body, Expectation::Gemini(prepared.expectation))
+        }
+    };
+    Ok(Prepared { body, expectation })
 }
 pub(super) fn decode(bytes: &[u8]) -> Result<Value, Error> {
     parse_json(bytes, JsonLimits::ENVELOPE).map_err(|_| Error::Response)
@@ -60,6 +102,11 @@ fn no_error(value: &Value) -> Result<(), Error> {
         return Err(Error::Response);
     }
     Ok(())
+}
+fn static_response(bytes: &[u8]) -> Result<Value, Error> {
+    let value = decode(bytes)?;
+    no_error(&value)?;
+    Ok(value)
 }
 fn text_parts(parts: &[Value], kind: &str) -> Result<usize, Error> {
     let mut bytes = 0;
@@ -92,86 +139,83 @@ fn completion(bytes: usize) -> Result<Value, Error> {
     }
     Ok(json!({"completed":true,"text_bytes":bytes}))
 }
-pub(super) fn probe(bytes: &[u8], protocol: Protocol) -> Result<Value, Error> {
-    if let Some((native, kind)) = match protocol {
-        Protocol::OpenaiDecisions => Some((Native::OpenAi, "predicate")),
-        Protocol::TypesafeSystemOne => Some((Native::SystemOne, "noul")),
-        _ => None,
-    } {
-        let request = request(protocol, "diagnostic", false);
-        let request = native
-            .decode_request(request.to_string().as_bytes())
-            .map_err(|_| Error::Response)?;
-        let delivery = native
-            .prepare(request.task, "diagnostic")
-            .and_then(|prepared| prepared.expectation.complete(bytes, "diagnostic"))
-            .map_err(|_| Error::Response)?;
-        if protocol == Protocol::OpenaiDecisions && delivery["answers"][0]["type"] != kind {
-            return Err(Error::Incomplete);
-        }
-        return Ok(json!({"completed":true,"answers":1,"type":kind}));
+impl Prepared {
+    pub fn streaming(&self) -> bool {
+        matches!(self.expectation, Expectation::Siwc)
     }
-    let value = decode(bytes)?;
-    no_error(&value)?;
-    let text_bytes = match protocol {
-        Protocol::OpenaiChat => {
-            let choices = array(&value["choices"])?;
-            if choices.len() != 1 || choices[0]["finish_reason"] != "stop" {
-                return Err(Error::Incomplete);
-            }
-            let message = &choices[0]["message"];
-            if message["role"] != "assistant" {
-                return Err(Error::Response);
-            }
-            message["content"].as_str().ok_or(Error::Incomplete)?.len()
-        }
-        Protocol::OpenaiResponses => completed_response(&value)?,
-        Protocol::Anthropic => {
-            if value["type"] != "message" || value["role"] != "assistant" {
-                return Err(Error::Response);
-            }
-            if value["stop_reason"] != "end_turn" {
-                return Err(Error::Incomplete);
-            }
-            text_parts(array(&value["content"])?, "text")?
-        }
-        Protocol::Google => {
-            if value["errors"]
-                .as_array()
-                .is_some_and(|errors| !errors.is_empty())
-            {
-                return Err(Error::Response);
-            }
-            if value["status"] != "completed" {
-                return Err(Error::Incomplete);
-            }
-            let mut bytes = 0;
-            for step in array(&value["steps"])? {
-                match step["type"].as_str() {
-                    Some("thought") => continue,
-                    Some("model_output") => {
-                        bytes += text_parts(array(&step["content"])?, "text")?;
+
+    pub fn complete(self, bytes: &[u8]) -> Result<Value, Error> {
+        let text_bytes = match self.expectation {
+            Expectation::Siwc => return responses_stream(bytes),
+            Expectation::Native(native, expected) => {
+                let delivery = expected
+                    .complete(bytes, "diagnostic")
+                    .map_err(|_| Error::Response)?;
+                let kind = match native {
+                    Native::OpenAi if delivery["answers"][0]["type"] != "predicate" => {
+                        return Err(Error::Response);
                     }
-                    _ => {}
+                    Native::OpenAi => "predicate",
+                    Native::SystemOne => "noul",
+                };
+                return Ok(json!({"completed":true,"answers":1,"type":kind}));
+            }
+            Expectation::Gemini(expected) => {
+                let result = expected.complete(bytes).map_err(|_| Error::Response)?;
+                if !matches!(result.disposition, Disposition::Evaluated(_)) {
+                    return Err(Error::Response);
                 }
+                return Ok(json!({"completed":true,"answers":1,"type":"noul"}));
             }
-            bytes
-        }
-        Protocol::GoogleDecisions => {
-            let answers = value["answers"].as_object().ok_or(Error::Response)?;
-            if answers.len() != 1 {
-                return Err(Error::Response);
+            Expectation::Chat => {
+                let value = static_response(bytes)?;
+                let choices = array(&value["choices"])?;
+                if choices.len() != 1 || choices[0]["finish_reason"] != "stop" {
+                    return Err(Error::Incomplete);
+                }
+                let message = &choices[0]["message"];
+                if message["role"] != "assistant" {
+                    return Err(Error::Response);
+                }
+                message["content"].as_str().ok_or(Error::Incomplete)?.len()
             }
-            let answer = answers.get(DECISION_ID).ok_or(Error::Response)?;
-            let probability = answer["noul"].as_f64().ok_or(Error::Response)?;
-            if answer["type"] != "noul" || !(0.01..=0.99).contains(&probability) {
-                return Err(Error::Response);
+            Expectation::Responses => completed_response(&decode(bytes)?)?,
+            Expectation::Messages => {
+                let value = static_response(bytes)?;
+                if value["type"] != "message" || value["role"] != "assistant" {
+                    return Err(Error::Response);
+                }
+                if value["stop_reason"] != "end_turn" {
+                    return Err(Error::Incomplete);
+                }
+                text_parts(array(&value["content"])?, "text")?
             }
-            return Ok(json!({"completed":true,"answers":1,"type":"noul"}));
-        }
-        Protocol::OpenaiDecisions | Protocol::TypesafeSystemOne => unreachable!("handled above"),
-    };
-    completion(text_bytes)
+            Expectation::Interactions => {
+                let value = static_response(bytes)?;
+                if value["errors"]
+                    .as_array()
+                    .is_some_and(|errors| !errors.is_empty())
+                {
+                    return Err(Error::Response);
+                }
+                if value["status"] != "completed" {
+                    return Err(Error::Incomplete);
+                }
+                let mut bytes = 0;
+                for step in array(&value["steps"])? {
+                    match step["type"].as_str() {
+                        Some("thought") => continue,
+                        Some("model_output") => {
+                            bytes += text_parts(array(&step["content"])?, "text")?;
+                        }
+                        _ => {}
+                    }
+                }
+                bytes
+            }
+        };
+        completion(text_bytes)
+    }
 }
 pub(super) fn responses_stream(bytes: &[u8]) -> Result<Value, Error> {
     let mut decoder = SseDecoder::new(1 << 20);

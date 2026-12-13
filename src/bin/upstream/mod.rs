@@ -137,7 +137,7 @@ struct Plan {
     provider: ProviderDefinition,
     path: EndpointPath,
     auth: AuthScheme,
-    body: Option<Value>,
+    probe: Option<wire::Prepared>,
 }
 impl Command {
     fn operation(&self) -> ProviderOperation {
@@ -161,7 +161,7 @@ impl Command {
         let provider = catalog::get(&target.provider).ok_or(Error::Provider)?;
         let entry = provider.entry(self.operation()).ok_or(Error::Endpoint)?;
         let siwc = entry.auth.kind() == CredentialKind::OAuth("openai");
-        let body = match self {
+        let probe = match self {
             Self::Models(_) => None,
             Self::Probe(options) => {
                 if options.model.is_empty()
@@ -173,14 +173,14 @@ impl Command {
                 {
                     return Err(Error::Invalid);
                 }
-                Some(wire::request(options.protocol, &options.model, siwc))
+                Some(wire::prepare(options.protocol, &options.model, siwc)?)
             }
         };
         Ok(Plan {
             provider: provider.clone(),
             path: entry.path.clone(),
             auth: entry.auth,
-            body,
+            probe,
         })
     }
 }
@@ -241,19 +241,19 @@ async fn run(
 ) -> Result<Value, Error> {
     let start = Instant::now();
     let target = command.target();
-    let siwc = plan.auth.kind() == CredentialKind::OAuth("openai");
+    let stream = plan.probe.as_ref().is_some_and(wire::Prepared::streaming);
     let (secret, refreshed) = credential(binding).await?;
     let material = SecretMaterial::new(secret.expose()).map_err(|_| Error::Invalid)?;
     let mut headers = vec![(
         "accept".into(),
-        if siwc && plan.body.is_some() {
+        if stream {
             "text/event-stream"
         } else {
             "application/json"
         }
         .into(),
     )];
-    if plan.body.is_some() {
+    if plan.probe.is_some() {
         headers.push(("content-type".into(), "application/json".into()));
     }
     if matches!(command, Command::Probe(options) if options.protocol == Protocol::Anthropic) {
@@ -265,13 +265,13 @@ async fn run(
     let prepared = UpstreamRequest {
         origin: plan.provider.origin.as_str().into(),
         path: plan.path.as_str().into(),
-        method: if plan.body.is_some() { "POST" } else { "GET" },
+        method: if plan.probe.is_some() { "POST" } else { "GET" },
         safe_headers: headers,
         auth_header: plan.auth.auth_header(&material),
         body: plan
-            .body
+            .probe
             .as_ref()
-            .map(serde_json::to_vec)
+            .map(|probe| serde_json::to_vec(&probe.body))
             .transpose()
             .map_err(|_| Error::Invalid)?
             .unwrap_or_default(),
@@ -290,13 +290,13 @@ async fn run(
     if status != 200 {
         return Err(Error::Http(status));
     }
-    let expected = if siwc && plan.body.is_some() {
+    let expected = if stream {
         "text/event-stream"
     } else {
         "application/json"
     };
     match response.headers().get("content-type") {
-        None if siwc && plan.body.is_some() => {}
+        None if stream => {}
         Some(value) => {
             let content_type = value
                 .to_str()
@@ -335,11 +335,7 @@ async fn run(
         }
         return Ok(value);
     };
-    let result = if siwc {
-        wire::responses_stream(&bytes)?
-    } else {
-        wire::probe(&bytes, options.protocol)?
-    };
+    let result = plan.probe.ok_or(Error::Invalid)?.complete(&bytes)?;
     let report = json!({"operation":"probe", "provider":target.provider, "model":options.model, "protocol":options.protocol.name(), "http_status":status, "requests":1, "oauth_refreshed":refreshed, "elapsed_ms":start.elapsed().as_millis(), "response_bytes":bytes.len(), "result":result});
     if contains_secret(&report, secret.expose()) {
         return Err(Error::Response);
