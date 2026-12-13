@@ -60,7 +60,10 @@ async fn recovery_clock_stops_at_content_not_headers_or_lifecycle_and_keeps_heal
                         requests.push((headers["authorization"].clone(), body));
                         requests.len()
                     };
-                    calls.send(ordinal).await.unwrap();
+                    if ordinal == 1 && matches!(mode, "hint" | "inbandhint") {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    calls.send((ordinal, Instant::now())).await.unwrap();
                     if ordinal == 1 && matches!(mode, "inband" | "inbandhint" | "inbandlonghint") {
                         let mut response = ([("content-type", "text/event-stream")],
                             "data: {\"id\":\"discarded-id\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"fixture-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\ndata: {\"error\":{\"code\":503,\"message\":\"synthetic\"}}\n\n").into_response();
@@ -169,19 +172,20 @@ async fn recovery_clock_stops_at_content_not_headers_or_lifecycle_and_keeps_heal
                 &mut trace,
             );
             tokio::pin!(producer);
-            assert_eq!(
-                tokio::select! { result = &mut producer => panic!("early result: {:?}", result.err()), call = calls_rx.recv() => call },
-                Some(1)
-            );
+            let (ordinal, first_response) = tokio::select! {
+                result = &mut producer => panic!("early result: {:?}", result.err()),
+                call = calls_rx.recv() => call.unwrap(),
+            };
+            assert_eq!(ordinal, 1);
             if !no_retry && mode != "cancel-before-retry" {
-                assert_eq!(
-                    tokio::select! { result = &mut producer => panic!("early result: {:?}", result.err()), call = calls_rx.recv() => call },
-                    Some(2)
-                );
+                let (ordinal, second_request) = tokio::select! {
+                    result = &mut producer => panic!("early result: {:?}", result.err()),
+                    call = calls_rx.recv() => call.unwrap(),
+                };
+                assert_eq!(ordinal, 2);
                 if matches!(mode, "hint" | "inbandhint") {
-                    let observed_at = state.failures.lock().unwrap().previous[0].at;
                     assert!(
-                        observed_at.elapsed() >= Duration::from_secs(1),
+                        second_request - first_response >= Duration::from_secs(1),
                         "hint waiting starts at failure observation, not request startup"
                     );
                 }

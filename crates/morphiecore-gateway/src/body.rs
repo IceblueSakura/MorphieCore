@@ -46,15 +46,6 @@ pub(super) enum ResponseType {
     Mp4,
 }
 #[derive(Default)]
-pub(super) struct FailureState {
-    /// The first failure time survives later classification and error-body cleanup.
-    pub(super) head: Option<crate::routing::executors::FailureObservation>,
-    /// A later I/O interruption does not replace the classified upstream failure.
-    interruption: Option<crate::routing::executors::FailureObservation>,
-    pub(super) material_revision: Option<u64>,
-    previous: Vec<crate::routing::executors::FailureObservation>,
-}
-#[derive(Default)]
 enum FinalHandoff {
     #[default]
     Open,
@@ -76,9 +67,6 @@ pub(super) struct Status {
     result: OnceLock<Result<(), ApiError>>,
     handoff: Mutex<Handoff>,
     pub(super) published: AtomicBool,
-    /// Explicit wait attribution; the last trace stage is not a wait state.
-    pub(super) waiting_upstream: AtomicBool,
-    pub(super) failures: Mutex<FailureState>,
     /// Failure an outer deadline or shutdown asks a published attempt to frame.
     expiry: Mutex<Option<ApiError>>,
     expired: tokio_util::sync::CancellationToken,
@@ -137,67 +125,6 @@ impl Status {
         if self.published.load(Ordering::Acquire) {
             self.expire(error);
             let _ = tokio::time::timeout(FAILURE_HANDOFF, work).await;
-        }
-    }
-    pub(super) fn retain_attempt(&self, error: ApiError) {
-        let failures = self.take_failures(Some(error));
-        self.failures.lock().expect("failure state").previous = failures;
-    }
-    pub(super) fn observe_failure(&self, error: ApiError) {
-        let mut failures = self.failures.lock().expect("failure state");
-        let material_revision = failures.material_revision;
-        let observation =
-            failures
-                .head
-                .get_or_insert_with(|| crate::routing::executors::FailureObservation {
-                    error,
-                    at: Instant::now(),
-                    material_revision,
-                });
-        observation.error = error;
-    }
-    pub(super) fn observe_interruption(&self, error: ApiError) {
-        let mut failures = self.failures.lock().expect("failure state");
-        let material_revision = failures.material_revision;
-        failures.interruption.get_or_insert_with(|| {
-            crate::routing::executors::FailureObservation {
-                error,
-                at: Instant::now(),
-                material_revision,
-            }
-        });
-    }
-    pub(super) fn take_failures(
-        &self,
-        final_error: Option<ApiError>,
-    ) -> Vec<crate::routing::executors::FailureObservation> {
-        let mut state = self.failures.lock().expect("failure state");
-        let mut failures = std::mem::take(&mut state.previous);
-        failures.extend(state.head.take());
-        failures.extend(state.interruption.take());
-        if let Some(error) = final_error
-            && error.recovery.affects_health
-            && !failures.iter().any(|failure| failure.error == error)
-        {
-            failures.push(crate::routing::executors::FailureObservation {
-                error,
-                at: Instant::now(),
-                material_revision: state.material_revision,
-            });
-        }
-        failures
-    }
-    pub(super) fn timeout_error(&self) -> ApiError {
-        let observed = {
-            let failures = self.failures.lock().expect("failure state");
-            failures.interruption.or(failures.head)
-        };
-        if let Some(failure) = observed {
-            failure.error
-        } else if self.waiting_upstream.load(Ordering::Acquire) {
-            ApiError::transport_fact(crate::transport::http::TransportError::Timeout)
-        } else {
-            ApiError::timeout()
         }
     }
 }
@@ -369,7 +296,6 @@ async fn send_chunk(
     trace: &mut Trace,
 ) -> Result<(), ApiError> {
     trace.stage(Stage::Delivery);
-    lane.state.waiting_upstream.store(false, Ordering::Release);
     let (ack, seen) = oneshot::channel();
     // Publication freezes advancement; acknowledgement alone proves body handoff.
     lane.state.published.store(true, Ordering::Release);

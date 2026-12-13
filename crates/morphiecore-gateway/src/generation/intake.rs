@@ -1,5 +1,5 @@
 //! One attempt's bounded upstream I/O and semantic projection, never candidate selection.
-use super::exchange::Recovery;
+use super::{exchange::Recovery, observations::Observations};
 use crate::{
     ApiError, BoundCandidate, BoundEntry, Limits,
     body::{Lane, send_frames},
@@ -125,6 +125,7 @@ async fn produce(
     delivery: &mut ResponseDelivery,
     lane: &Lane<'_>,
     recovery: &Recovery,
+    observations: &Observations,
     limit: usize,
     trace: &mut Trace,
 ) -> Result<Completion, ApiError> {
@@ -151,9 +152,6 @@ async fn produce(
         let deadline = delivery
             .flush_deadline()
             .map(tokio::time::Instant::from_std);
-        lane.state
-            .waiting_upstream
-            .store(true, std::sync::atomic::Ordering::Release);
         let chunk = tokio::select! {
             biased;
             _ = tokio::time::sleep_until(started + HOLD_TIME), if held.is_some() => {
@@ -169,17 +167,14 @@ async fn produce(
                 flush_pending(lane, delivery, trace).await?;
                 continue;
             }
-            chunk = upstream.chunk() => chunk.map_err(|e| {
+            chunk = observations.wait(upstream.chunk()) => chunk.map_err(|e| {
                 let class=crate::transport::http::TransportError::from_reqwest(&e);
                 trace.report.failure(None,&crate::execution::AttemptError::Transport(class));
                 let failure = ApiError::transport_fact(class);
-                lane.state.observe_interruption(failure);
+                observations.observe_interruption(failure);
                 failure
             })?,
         };
-        lane.state
-            .waiting_upstream
-            .store(false, std::sync::atomic::Ordering::Release);
         let Some(chunk) = chunk else { break };
         trace.stage(Stage::Intake);
 
@@ -220,7 +215,7 @@ async fn produce(
                     }) else {
                         return Err(ApiError::malformed());
                     };
-                    lane.state.observe_failure(failure);
+                    observations.observe_failure(failure);
                     return Err(failure);
                 }
             };
@@ -237,7 +232,7 @@ async fn produce(
                     false,
                     trace,
                 );
-                lane.state.observe_failure(failure);
+                observations.observe_failure(failure);
                 if hold
                     && failure.recovery.retryable
                     && !lane
@@ -335,7 +330,7 @@ async fn produce(
                     false,
                     trace,
                 );
-                lane.state.observe_failure(failure);
+                observations.observe_failure(failure);
                 return Err(failure);
             }
             return Err(ApiError::malformed());
@@ -365,7 +360,7 @@ async fn produce(
             trace,
         ));
         if let Some(failure) = failure {
-            lane.state.observe_failure(failure);
+            observations.observe_failure(failure);
             if hold
                 && failure.recovery.retryable
                 && !lane
@@ -426,7 +421,7 @@ async fn produce(
 /// Error bodies are read for classification only, within the attempt deadline.
 async fn error_body(
     mut upstream: Response,
-    lane: &Lane<'_>,
+    observations: &Observations,
     trace: &Trace,
 ) -> (Vec<u8>, Observation) {
     const LIMIT: usize = 16 << 10;
@@ -449,7 +444,7 @@ async fn error_body(
             Ok(Some(chunk)) => chunk,
             Ok(None) => break,
             Err(error) => {
-                lane.state.observe_interruption(ApiError::transport_fact(
+                observations.observe_interruption(ApiError::transport_fact(
                     crate::transport::http::TransportError::from_reqwest(&error),
                 ));
                 if json && let Some(capture) = &mut capture {
@@ -485,6 +480,7 @@ pub(crate) async fn produce_candidate(
     limits: &Limits,
     lane: &Lane<'_>,
     recovery: &Recovery,
+    observations: &Observations,
     trace: &mut Trace,
 ) -> Result<Produced, ApiError> {
     let status = upstream.status().as_u16();
@@ -508,7 +504,7 @@ pub(crate) async fn produce_candidate(
             return Err(ApiError::status(status));
         }
         let retry_after = crate::error::retry_after(upstream.headers());
-        lane.state.observe_failure(source_failure(
+        observations.observe_failure(source_failure(
             candidate.provider.id.as_str(),
             status,
             SourceFailureEvidence::http(status, b"", Observation::Pending),
@@ -516,9 +512,6 @@ pub(crate) async fn produce_candidate(
             true,
             trace,
         ));
-        lane.state
-            .waiting_upstream
-            .store(true, std::sync::atomic::Ordering::Release);
         trace.report.source_failure(SourceFailureEvidence::http(
             status,
             b"",
@@ -530,24 +523,18 @@ pub(crate) async fn produce_candidate(
             .cloned()
             .unwrap_or_default()
             .recovery_timeout_ms;
-        let cleanup_deadline = {
-            let failures = lane.state.failures.lock().expect("failure state");
-            failures
-                .head
-                .as_ref()
-                .filter(|failure| failure.error.recovery.retryable && budget > 0)
-                .map(|failure| failure.at + std::time::Duration::from_millis(budget))
-        };
+        let cleanup_deadline = observations
+            .head()
+            .filter(|failure| failure.error.recovery.retryable && budget > 0)
+            .map(|failure| failure.at + std::time::Duration::from_millis(budget));
+        let read = observations.wait(error_body(upstream, observations, trace));
         let (body, observation) = match cleanup_deadline {
-            Some(until) => tokio::time::timeout_at(until, error_body(upstream, lane, trace))
+            Some(until) => tokio::time::timeout_at(until, read)
                 .await
                 .unwrap_or((vec![], Observation::Interrupted)),
-            None => error_body(upstream, lane, trace).await,
+            None => read.await,
         };
         let source = SourceFailureEvidence::http(status, &body, observation);
-        lane.state
-            .waiting_upstream
-            .store(false, std::sync::atomic::Ordering::Release);
         let failure = source_failure(
             candidate.provider.id.as_str(),
             status,
@@ -556,7 +543,7 @@ pub(crate) async fn produce_candidate(
             true,
             trace,
         );
-        lane.state.observe_failure(failure);
+        observations.observe_failure(failure);
         return Err(failure);
     }
     // Malformed successful replies do not become upstream health evidence.
@@ -658,6 +645,7 @@ pub(crate) async fn produce_candidate(
             &mut delivery,
             lane,
             recovery,
+            observations,
             limit,
             trace,
         );
@@ -752,6 +740,7 @@ mod tests {
             &mut delivery,
             &lane,
             &Recovery::Eligible,
+            &Observations::default(),
             1 << 20,
             &mut trace,
         )
@@ -951,6 +940,7 @@ mod tests {
                 &axum::extract::Request::new(axum::body::Body::empty()),
             );
             {
+                let observations = Observations::default();
                 let producer = produce(
                     upstream.into(),
                     "chatgpt",
@@ -958,6 +948,7 @@ mod tests {
                     &mut delivery,
                     &lane,
                     &Recovery::Disabled,
+                    &observations,
                     1 << 20,
                     &mut trace,
                 );
@@ -968,12 +959,7 @@ mod tests {
                 } else {
                     assert!(polled.is_pending());
                 }
-                let failure = state
-                    .failures
-                    .lock()
-                    .unwrap()
-                    .head
-                    .expect("validated upstream failure");
+                let failure = observations.head().expect("validated upstream failure");
                 assert_eq!(
                     failure.error.recovery.class,
                     Some(crate::provider::RecoveryClass::RateLimit)

@@ -1688,7 +1688,6 @@ async fn attempt_wait_attribution_and_hold_deadline_are_explicit() {
         tokio::pin!(work);
         assert!(futures_util::poll!(&mut work).is_pending());
         assert!(state.published.load(Ordering::Acquire));
-        assert!(!state.waiting_upstream.load(Ordering::Acquire));
         if !downstream {
             // Acknowledgement is not a permanent Delivery stage: after every
             // handed-off frame, awaiting the next upstream chunk is upstream I/O.
@@ -1696,7 +1695,6 @@ async fn attempt_wait_attribution_and_hold_deadline_are_explicit() {
                 chunk.ack.send(()).unwrap();
                 assert!(futures_util::poll!(&mut work).is_pending());
             }
-            assert!(state.waiting_upstream.load(Ordering::Acquire));
         }
         tokio::time::advance(Duration::from_millis(50)).await;
         let error = work.await.unwrap_err();
@@ -1728,6 +1726,7 @@ async fn attempt_wait_attribution_and_hold_deadline_are_explicit() {
     let mut trace = Trace::new(None);
     tokio::time::pause();
     {
+        let observations = crate::generation::observations::Observations::default();
         let work = crate::generation::intake::produce_candidate(
             &held_entry,
             candidate,
@@ -1738,6 +1737,7 @@ async fn attempt_wait_attribution_and_hold_deadline_are_explicit() {
             &gate.state.limits,
             &lane,
             &crate::generation::exchange::Recovery::Eligible,
+            &observations,
             &mut trace,
         );
         tokio::pin!(work);
@@ -1749,7 +1749,7 @@ async fn attempt_wait_attribution_and_hold_deadline_are_explicit() {
         let chunk = rx.try_recv().unwrap();
         assert!(!String::from_utf8_lossy(&chunk.bytes).contains("[DONE]"));
         assert!(state.published.load(Ordering::Acquire));
-        assert!(!state.waiting_upstream.load(Ordering::Acquire));
+        assert!(!observations.timeout_error().recovery.affects_health);
     }
     tokio::time::resume();
     bounded(dropped).await.unwrap();

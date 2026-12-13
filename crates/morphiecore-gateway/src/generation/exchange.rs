@@ -4,7 +4,7 @@ use crate::{
     body::{self, Lane, Status},
     diagnostics::{Outcome, Stage, Trace},
     execution::attempt::DeadlineReason,
-    generation::intake,
+    generation::{intake, observations::Observations},
     protocol::GenerationRequestEnvelope as Request,
     routing::executors::{CandidateLog, Executors, PreferenceKey},
 };
@@ -23,7 +23,7 @@ use tokio::{sync::OwnedSemaphorePermit, time::Instant};
 struct HealthAttempt<'a> {
     executors: Option<&'a Executors>,
     candidate: &'a crate::BoundCandidate,
-    state: &'a Status,
+    state: &'a Observations,
     log: CandidateLog<'a>,
 }
 impl HealthAttempt<'_> {
@@ -93,18 +93,14 @@ async fn prepare_attempt<'r>(
     client: &crate::adapter::ClientAdapter,
     planned: crate::runtime::PlannedCandidate,
     request: &'r Request,
-    state: &Status,
+    state: &Observations,
     trace: &mut Trace,
 ) -> Result<Prepared<'r>, ApiError> {
     trace.stage(Stage::Prepare);
     let candidate = planned.candidate.clone();
     let (secret, grant) = candidate.secret.resolve_for_request().await?;
     let revision = grant.as_ref().map(|grant| grant.material_revision);
-    state
-        .failures
-        .lock()
-        .expect("failure state")
-        .material_revision = revision;
+    state.bind_material(revision);
     if let Some(revision) = revision {
         runtime.executors.verified_material(
             &candidate.health,
@@ -306,13 +302,14 @@ async fn drive_attempt<T>(
     state: &Status,
     attempt_deadline: Instant,
     recovery: &Recovery,
+    observations: &Observations,
 ) -> (Result<T, ApiError>, Option<DeadlineReason>) {
     tokio::pin!(attempt);
     let (reason, error) = tokio::select! {
         biased;
         _ = recovery.timeout_before(attempt_deadline) => (DeadlineReason::Recovery, ApiError::timeout()),
         result = &mut attempt => return (result, None),
-        _ = tokio::time::sleep_until(attempt_deadline) => (DeadlineReason::Attempt, state.timeout_error()),
+        _ = tokio::time::sleep_until(attempt_deadline) => (DeadlineReason::Attempt, observations.timeout_error()),
     };
     if !state.cancel() {
         return (attempt.await, None);
@@ -330,7 +327,6 @@ pub(crate) async fn produce_chain(
     lane: &Lane<'_>,
     trace: &mut Trace,
 ) -> Result<(), ApiError> {
-    let state = lane.state;
     let route_span = trace.routing_span();
     let (runtime, candidates, mut observed, binding) = match source {
         Upstreams::Http {
@@ -394,6 +390,7 @@ pub(crate) async fn produce_chain(
         }
         // Selection ends here. One candidate and one immutable prepared request own
         // both sends; no account, credential material or prefix can be reselected.
+        let state = &Observations::default();
         let health = HealthAttempt {
             executors: runtime.as_ref().map(|runtime| &runtime.executors),
             candidate: &candidate,
@@ -419,7 +416,6 @@ pub(crate) async fn produce_chain(
                 trace.executor(candidate.provider.id.as_str());
                 trace.named_account(candidate.account.as_deref());
                 trace.models(entry.public.id.as_str(), &candidate.endpoint.upstream_model);
-                state.waiting_upstream.store(false, Ordering::Release);
                 let attempt_deadline = deadline.min(
                     Instant::now() + Duration::from_millis(candidate.endpoint.execution.timeout_ms),
                 );
@@ -452,13 +448,7 @@ pub(crate) async fn produce_chain(
                         );
                         if ordinal == 2 {
                             let available = candidate.secret.availability_for_request().await?;
-                            if available
-                                != state
-                                    .failures
-                                    .lock()
-                                    .expect("failure state")
-                                    .material_revision
-                            {
+                            if available != state.material_revision() {
                                 return Err(ApiError::new(
                                     axum::http::StatusCode::SERVICE_UNAVAILABLE,
                                     crate::error::ErrorKind::CredentialUnavailable,
@@ -478,15 +468,14 @@ pub(crate) async fn produce_chain(
                         if let Some(capture) = &trace.capture {
                             capture.upstream_request(&ready.wire, ordinal);
                         }
-                        state.waiting_upstream.store(true, Ordering::Release);
                         send_started = true;
                         trace.sent();
-                        let response = trace
-                            .send_http(
+                        state
+                            .wait(trace.send_http(
                                 &runtime.transport,
                                 ready.wire.clone(),
                                 attempt_deadline.saturating_duration_since(Instant::now()),
-                            )
+                            ))
                             .await
                             .map_err(|fact| {
                                 trace.report.failure(
@@ -496,10 +485,7 @@ pub(crate) async fn produce_chain(
                                 let failure = ApiError::transport_fact(fact);
                                 state.observe_interruption(failure);
                                 failure
-                            })?;
-                        state.waiting_upstream.store(false, Ordering::Release);
-
-                        response
+                            })?
                     };
                     let local = prepared
                         .as_ref()
@@ -514,6 +500,7 @@ pub(crate) async fn produce_chain(
                         limits,
                         lane,
                         &recovery,
+                        state,
                         trace,
                     )
                     .await?;
@@ -531,7 +518,7 @@ pub(crate) async fn produce_chain(
                     Ok(produced.completion)
                 };
                 let (result, expired) =
-                    drive_attempt(attempt, state, attempt_deadline, &recovery).await;
+                    drive_attempt(attempt, lane.state, attempt_deadline, &recovery, state).await;
                 if let Some(reason) = expired {
                     trace
                         .report
@@ -576,17 +563,12 @@ pub(crate) async fn produce_chain(
                         }
 
                         // Anchor the recovery clock to observation, not error-body cleanup.
-                        let observed_at = state
-                            .failures
-                            .lock()
-                            .expect("failure state")
-                            .head
-                            .as_ref()
-                            .map_or_else(Instant::now, |failure| failure.at);
+                        let observed_at =
+                            state.head().map_or_else(Instant::now, |failure| failure.at);
                         let until = (observed_at + recovery_budget).min(deadline);
                         let retry = matches!(recovery, Recovery::Eligible)
                             && error.recovery.retryable
-                            && !state.published.load(Ordering::Acquire)
+                            && !lane.state.published.load(Ordering::Acquire)
                             && Instant::now() < until;
                         trace.end_candidate(
                             Some(error.diagnostic_code()),
@@ -623,7 +605,7 @@ pub(crate) async fn produce_chain(
         };
         health.failed(error);
         drop(health);
-        if state.published.load(Ordering::Acquire) {
+        if lane.state.published.load(Ordering::Acquire) {
             // Published headers cannot carry a new hint. Do not wait for
             // credential availability after the bounded failure handoff.
             return Err(error);
@@ -817,7 +799,8 @@ async fn recovery_expiry_beats_first_readiness_on_the_same_poll() {
             std::future::pending::<Result<(), ApiError>>().await
         };
         let attempt_deadline = now + Duration::from_secs(if clipped { 1 } else { 30 });
-        let work = drive_attempt(attempt, &state, attempt_deadline, &recovery);
+        let observations = Observations::default();
+        let work = drive_attempt(attempt, &state, attempt_deadline, &recovery, &observations);
         tokio::pin!(work);
         assert!(futures_util::poll!(&mut work).is_pending());
         tokio::time::advance(Duration::from_secs(1)).await;
@@ -1108,7 +1091,7 @@ async fn recorded_interruption_survives_cleanup_without_extending_its_cooldown()
         let gate = crate::tests::support::gateway(Limits::default());
         let entry = gate.state.entries.values().next().unwrap();
         let candidate = &entry.candidates[0];
-        let state = Status::default();
+        let state = Observations::default();
         let span = tracing::Span::none();
         let attempt = HealthAttempt {
             executors: Some(&gate.state.executors),
@@ -1152,7 +1135,7 @@ fn interrupted_error_delivery_keeps_only_observed_upstream_failure() {
     let gate = crate::tests::support::gateway(Limits::default());
     let entry = gate.state.entries.values().next().unwrap();
     let candidate = &entry.candidates[0];
-    let state = Status::default();
+    let state = Observations::default();
     let span = tracing::Span::none();
     let log = CandidateLog::generation(&span, candidate);
     let attempt = HealthAttempt {
