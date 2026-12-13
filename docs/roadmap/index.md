@@ -45,7 +45,6 @@ Resume at the first unblocked row, in order. Check the current code and [issue r
 | ID | Remaining work | Exit evidence or decision gate |
 |---|---|---|
 | C05 | [Post-call text replay](unscheduled-issues.md#protocol-boundaries) | Select the Chat-only loss rule before reordering. Check single and interleaved calls, adjacent results, intact IDs and unchanged source/Responses order. |
-| C06 | [Cache attribution](unscheduled-issues.md#routing-qualification) | Separate observable target and usage from unobserved forwarded key. Define a bounded discriminator before changing routing; no broader sweep. |
 | C07 | [Agent workflows](unscheduled-issues.md#content-and-client-qualification) | Select one current client and binding with a reachable gap; distinguish full tool continuation from reduced inventories and synthetic checks. |
 | S01–S03 | Route policy, image candidate order, standalone request construction | Use the [review triggers](#incremental-architecture-and-verification) below. Share demonstrated duplicate decisions, not task lifecycles. |
 | S04–S06 | Projection, execution state and CLI/catalog consistency | Trace one field or transition per change. Retain separate publication, EOF and acknowledgement; remove indirection only with caller evidence. |
