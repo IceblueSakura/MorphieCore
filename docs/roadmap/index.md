@@ -45,7 +45,7 @@ Resume at the first unblocked row, in order. Check the current code and [issue r
 | ID | Remaining work | Exit evidence or decision gate |
 |---|---|---|
 | C07 (paused) | [Full-extension pi continuation](unscheduled-issues.md#content-and-client-qualification) | Resume when the user confirms the pi tool inventory is ready. Verify TokenPlan `qwen4-max` Responses with the full inventory, actual tool execution and unchanged stateless continuation. Reduced inventories do not qualify. |
-| S04-E–H | History ownership, request copies, replay and dialect checks | Start with Chat ownership and continuity. Measure before changing storage. Preserve protected history, identity, loss receipts and independent encoder validation. |
+| S04-F–H | Request copies, replay and dialect checks | Measure before changing storage. Preserve protected history, identity, loss receipts and independent encoder validation. |
 | S05–S06 | Execution state and CLI/catalog consistency | Trace one transition per change. Retain separate publication, EOF and acknowledgement; remove indirection only with caller evidence. |
 | V01–V05 | Tests and development cost | Group by observable failure, prune only redundant cases, preserve independent oracles and [gate boundaries](../development.md#verification-gates). Measure clean/edit build time and disk footprint before profile changes. |
 | D01–D06 | Documentation and context | Correct stale paths and claims, link to owners, triage unresolved evidence, prune duplicate guidance. Verify a fresh reader can locate a binding, a replay rule and the affected checks without session history. |

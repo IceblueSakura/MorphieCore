@@ -1,8 +1,5 @@
 //! Complete Chat task requests: settings, tools and ordered message history.
-use super::{
-    items::{MessageSide, decode_whole, encode_items_with, request_text_parts},
-    owners,
-};
+use super::items::{MessageSide, decode_whole, encode_items_with, request_text_parts};
 use crate::{
     failure::{CarrierReason, ShapeReason},
     openai::{
@@ -183,9 +180,12 @@ pub fn decode_generation_with(
         }
     }
     crate::openai::chat::audio::settings(o, &mut settings, direction)?;
-    let groups = owners::envelopes(&b.message_owners)?;
-    let r =
-        GenerationRequest::from_resources_and_envelopes(b.items, settings, b.resources, groups)?;
+    let r = GenerationRequest::from_resources_and_envelopes(
+        b.items,
+        settings,
+        b.resources,
+        b.message_envelopes,
+    )?;
     Ok(DecodedRequest {
         evidence: b.evidence,
         semantic: function_tools::decode(r, o, GenerationApi::Chat, direction)?,
@@ -247,7 +247,7 @@ pub fn encode_generation(target: &RequestRepresentation<'_>) -> Result<Value, Co
     if target.profile != GenerationApi::Chat {
         return Err(CodecError::ProfileMismatch);
     }
-    check_message_carriers(
+    let owned_calls = check_message_carriers(
         target.semantic.items(),
         target.semantic.message_envelopes(),
         GenerationApi::Chat,
@@ -285,7 +285,7 @@ pub fn encode_generation(target: &RequestRepresentation<'_>) -> Result<Value, Co
     }
     let mut messages = encode_items_with(
         target.semantic.items(),
-        &owners::owners(target.semantic.items(), target.semantic.message_envelopes()),
+        &owned_calls,
         target.fidelity,
         target.adaptation.rules.reasoning.structured_chat_reasoning,
         false,

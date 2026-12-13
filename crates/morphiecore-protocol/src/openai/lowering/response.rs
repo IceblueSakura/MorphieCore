@@ -126,15 +126,13 @@ pub fn validate_response(
     {
         return Err(RepresentationError::Terminal);
     }
-    if (profile == GenerationApi::Responses && !r.message_envelopes().is_empty())
-        || (profile == GenerationApi::Chat
-            && !crate::openai::chat::owners::contiguous(r.items(), r.message_envelopes()))
-    {
+    if profile == GenerationApi::Responses && !r.message_envelopes().is_empty() {
         return Err(RepresentationError::MessageGrouping);
     }
+    let owners = crate::openai::chat::owners::contiguous(r.items(), r.message_envelopes())
+        .ok_or(RepresentationError::MessageGrouping)?;
     text_items(r.items(), profile, false, r.resources())?;
-    let owners = crate::openai::chat::owners::owners(r.items(), r.message_envelopes());
-    if profile == GenerationApi::Chat && chat_message_count(r.items(), &owners) != 1 {
+    if profile == GenerationApi::Chat && chat_message_count(r.items(), &owners.calls) != 1 {
         return Err(RepresentationError::MessageGrouping);
     }
     if metadata.validate().is_err() {
@@ -173,13 +171,13 @@ pub fn validate_response(
 /// Independent text messages are never merged into that run by positional guessing.
 fn chat_message_count(
     items: &[(ItemId, Item)],
-    owners: &std::collections::BTreeMap<ItemId, ItemId>,
+    owned_calls: &std::collections::BTreeSet<ItemId>,
 ) -> usize {
     let mut count = 0;
     let mut run = false;
     for (id, item) in items {
         match item {
-            Item::ToolCall(_) | Item::CustomCall(_) if !owners.contains_key(id) => {
+            Item::ToolCall(_) | Item::CustomCall(_) if !owned_calls.contains(id) => {
                 if !run {
                     count += 1;
                 }

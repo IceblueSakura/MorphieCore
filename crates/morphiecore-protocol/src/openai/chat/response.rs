@@ -104,10 +104,9 @@ pub fn decode_with(
         &mut b.evidence,
         crate::conversion::generation::ConversionBoundary::ResponseDecode,
     )?;
-    let groups = chat::owners::envelopes(&b.message_owners)?;
     let semantic = GenerationResponse::from_resources(b.items, outcome, b.resources)?
         .with_usage(usage)?
-        .with_message_envelopes(groups)?
+        .with_message_envelopes(b.message_envelopes)?
         .with_details(details)?;
     let metadata = context::metadata(
         o,
@@ -154,14 +153,14 @@ pub fn encode(target: &ResponseRepresentation<'_>) -> Result<Value, CodecError> 
         .fidelity
         .check_wire_item_ids(target.semantic.items(), true, GenerationApi::Chat)?;
     let finish = chat_finish(&target.semantic)?;
-    check_message_carriers(
+    let owned_calls = check_message_carriers(
         target.semantic.items(),
         target.semantic.message_envelopes(),
         GenerationApi::Chat,
     )?;
     let mut messages = chat::items::encode_items_with(
         target.semantic.items(),
-        &chat::owners::owners(target.semantic.items(), target.semantic.message_envelopes()),
+        &owned_calls,
         target.fidelity,
         target.adaptation.rules.reasoning.structured_chat_reasoning,
         true,

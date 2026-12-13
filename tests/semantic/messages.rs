@@ -200,6 +200,35 @@ mod message_ownership_owner {
         Text::new(value, "synthetic", 64).unwrap()
     }
     #[test]
+    fn chat_writer_does_not_absorb_an_independent_call_inside_a_declared_run() {
+        use morphiecore::protocol::{CodecError, failure::CarrierReason, openai::chat};
+        let mut items = values();
+        let Item::ToolCall(mut other) = items[2].1.clone() else {
+            unreachable!()
+        };
+        other.call_id = text("independent");
+        items[1] = (ItemId::scoped(LocalScope::new(2), 3), Item::ToolCall(other));
+        let request = GenerationRequest::new(items, Default::default()).unwrap();
+        let fidelity = FidelityRecords::default();
+        let mut target =
+            lower_request(&request, &fidelity, GenerationApi::Chat, Contract::full()).unwrap();
+        let wire = chat::encode_generation(&target).unwrap();
+        assert_eq!(wire["messages"][0]["tool_calls"][0]["id"], "independent");
+        assert_eq!(wire["messages"][0]["tool_calls"][1]["id"], "C");
+        // Exercise the independent wire boundary with a valid but gapped IR group.
+        target.semantic = std::borrow::Cow::Owned(
+            request
+                .clone()
+                .with_message_envelopes(vec![envelope()])
+                .unwrap(),
+        );
+        assert!(matches!(
+            chat::encode_generation(&target),
+            Err(CodecError::Unsupported(CarrierReason::Unavailable))
+        ));
+    }
+
+    #[test]
     fn noncontiguous_explicit_message_membership_is_core_data_not_a_target_permission() {
         let items = values();
         let request = GenerationRequest::new(items, GenerationControls::default())

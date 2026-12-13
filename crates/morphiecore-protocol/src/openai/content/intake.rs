@@ -12,7 +12,7 @@ pub(in crate::openai) struct Items<'a> {
     pub direction: DecodeDirection<'a>,
     pub items: Vec<(ItemId, Item)>,
     pub resources: ResourceTable,
-    pub message_owners: Vec<(ItemId, ItemId)>,
+    pub message_envelopes: Vec<MessageEnvelope>,
     pub fidelity: FidelityRecords,
     pub evidence: crate::conversion::generation::EvidenceDelta,
     scope: LocalScope,

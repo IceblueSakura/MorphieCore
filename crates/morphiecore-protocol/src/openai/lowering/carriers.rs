@@ -87,7 +87,7 @@ pub(in crate::openai) fn check_message_carriers(
     items: &[(ItemId, Item)],
     groups: &[MessageEnvelope],
     profile: GenerationApi,
-) -> Result<(), CodecError> {
+) -> Result<std::collections::BTreeSet<ItemId>, CodecError> {
     if profile != GenerationApi::Chat && items.iter().any(|(_, i)| i.participant().is_some()) {
         return Err(CodecError::Unsupported(CarrierReason::Unavailable));
     }
@@ -108,29 +108,8 @@ pub(in crate::openai) fn check_message_carriers(
     if profile == GenerationApi::Responses && !groups.is_empty() {
         return Err(CodecError::Unsupported(CarrierReason::Unavailable));
     }
-    for group in groups {
-        if crate::openai::chat::owners::owner(group, items).is_none() {
-            return Err(CodecError::Unsupported(CarrierReason::Unavailable));
-        }
-    }
-    let owners = crate::openai::chat::owners::owners(items, groups);
-    for (member, parent) in &owners {
-        let first = items
-            .iter()
-            .position(|(id, _)| id == parent)
-            .ok_or(CodecError::invalid())?;
-        let last = items
-            .iter()
-            .position(|(id, _)| id == member)
-            .ok_or(CodecError::invalid())?;
-        if last <= first
-            || items[first + 1..=last].iter().any(|(id, item)| {
-                !matches!(item, Item::ToolCall(_) | Item::CustomCall(_))
-                    || owners.get(id) != Some(parent)
-            })
-        {
-            return Err(CodecError::Unsupported(CarrierReason::Unavailable));
-        }
-    }
-    Ok(())
+    crate::openai::chat::owners::contiguous(items, groups)
+        .filter(|ownership| !ownership.foreign_groups)
+        .map(|ownership| ownership.calls)
+        .ok_or(CodecError::Unsupported(CarrierReason::Unavailable))
 }

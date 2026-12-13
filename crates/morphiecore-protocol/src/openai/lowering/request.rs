@@ -183,7 +183,7 @@ pub fn render_request<'a>(
     }
     if (profile == GenerationApi::Responses && !r.message_envelopes().is_empty())
         || (profile == GenerationApi::Chat
-            && !crate::openai::chat::owners::contiguous(r.items(), r.message_envelopes()))
+            && crate::openai::chat::owners::contiguous(r.items(), r.message_envelopes()).is_none())
     {
         return Err(RepresentationError::MessageGrouping);
     }

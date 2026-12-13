@@ -424,6 +424,7 @@ fn decode_message(
                 }),
             ));
             if let Some(calls) = calls {
+                let mut members = vec![id];
                 for c in calls {
                     let call = object(c)?;
                     let item = if string(call, "type")? == "custom" {
@@ -458,8 +459,15 @@ fn decode_message(
                         )?)
                     };
                     let cid = b.id()?;
-                    b.message_owners.push((cid, id));
+                    members.push(cid);
                     b.items.push((cid, item));
+                }
+                if members.len() > 1 {
+                    b.message_envelopes.push(MessageEnvelope::new(
+                        GroupId::new(id.scope(), id.get()),
+                        MessageEnvelopeRole::Assistant,
+                        members,
+                    )?);
                 }
             }
         }
@@ -486,7 +494,7 @@ fn custom_call_wire(c: &CustomCall) -> Value {
 }
 pub(in crate::openai) fn encode_items_with(
     items: &[(ItemId, Item)],
-    owners: &std::collections::BTreeMap<ItemId, ItemId>,
+    owned_calls: &std::collections::BTreeSet<ItemId>,
     fidelity: &crate::fidelity::FidelityRecords,
     structured: bool,
     response: bool,
@@ -608,7 +616,7 @@ pub(in crate::openai) fn encode_items_with(
                 messages.push(message);
             }
             Item::ToolCall(_) | Item::CustomCall(_) => {
-                if !owners.contains_key(id) && !standalone_calls {
+                if !owned_calls.contains(id) && !standalone_calls {
                     let mut message = json!({"role":"assistant","content":null});
                     crate::openai::chat::reasoning::write_carrier(
                         &mut message,
@@ -631,7 +639,7 @@ pub(in crate::openai) fn encode_items_with(
                     Item::CustomCall(call) => custom_call_wire(call),
                     _ => unreachable!("call"),
                 });
-                standalone_calls = !owners.contains_key(id);
+                standalone_calls = !owned_calls.contains(id);
             }
             Item::ProviderTool(_)
             | Item::ConfigurationUpdate(_)

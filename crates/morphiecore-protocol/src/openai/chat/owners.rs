@@ -1,71 +1,85 @@
-//! Chat call ownership, a view of IR message envelopes. A Chat-shaped envelope is
-//! an assistant message followed by the function/custom calls it carries.
-use crate::{CodecError, semantic::task::generation::*};
-use std::collections::BTreeMap;
+//! Scoped membership and target adjacency are independent: a valid IR envelope
+//! may have gaps, and its members need not have the Chat shape.
+use crate::semantic::task::generation::*;
+use std::collections::BTreeSet;
 
-/// The content message when `group` has the Chat shape.
-pub(in crate::openai) fn owner(
-    group: &MessageEnvelope,
-    items: &[(ItemId, Item)],
-) -> Option<ItemId> {
-    let (owner, calls) = group.members().split_first()?;
-    let kind = |id: &ItemId| items.iter().find(|(item, _)| item == id).map(|(_, v)| v);
-    (group.role() == MessageEnvelopeRole::Assistant
-        && matches!(kind(owner), Some(Item::Message(m)) if m.role == MessageRole::Assistant)
-        && calls
-            .iter()
-            .all(|id| matches!(kind(id), Some(Item::ToolCall(_) | Item::CustomCall(_)))))
-    .then_some(*owner)
+pub(in crate::openai) struct Index<'a> {
+    items: &'a [(ItemId, Item)],
+    positions: Vec<(ItemId, usize)>,
 }
 
-/// Call to content message, for every Chat-shaped envelope.
-pub(in crate::openai) fn owners(
+impl<'a> Index<'a> {
+    pub fn new(items: &'a [(ItemId, Item)], groups: &[MessageEnvelope]) -> Self {
+        let mut positions = Vec::new();
+        if !groups.is_empty() {
+            positions.extend(items.iter().enumerate().map(|(i, (id, _))| (*id, i)));
+            positions.sort_unstable_by_key(|&(id, _)| id);
+        }
+        Self { items, positions }
+    }
+
+    fn position(&self, id: &ItemId) -> Option<usize> {
+        let i = self
+            .positions
+            .binary_search_by_key(id, |&(key, _)| key)
+            .ok()?;
+        Some(self.positions[i].1)
+    }
+
+    pub fn item(&self, id: &ItemId) -> Option<&Item> {
+        Some(&self.items[self.position(id)?].1)
+    }
+
+    pub fn adjacent(&self, group: &MessageEnvelope) -> bool {
+        let Some(first) = group.members().first() else {
+            return true;
+        };
+        self.position(first).is_some_and(|start| {
+            self.items[start..]
+                .iter()
+                .take(group.members().len())
+                .map(|(id, _)| id)
+                .eq(group.members())
+        })
+    }
+
+    pub fn chat_owner(&self, group: &MessageEnvelope) -> Option<ItemId> {
+        let (owner, calls) = group.members().split_first()?;
+        if group.role() != MessageEnvelopeRole::Assistant
+            || !matches!(self.item(owner), Some(Item::Message(m)) if m.role == MessageRole::Assistant)
+        {
+            return None;
+        }
+        calls
+            .iter()
+            .all(|id| matches!(self.item(id), Some(Item::ToolCall(_) | Item::CustomCall(_))))
+            .then_some(*owner)
+    }
+}
+
+#[derive(Default)]
+pub(in crate::openai) struct Ownership {
+    pub calls: BTreeSet<ItemId>,
+    pub foreign_groups: bool,
+}
+
+/// Lowering checks continuity of Chat-shaped groups. Final encoders additionally
+/// require every remaining group to have that shape, and reuse the checked calls.
+pub(in crate::openai) fn contiguous(
     items: &[(ItemId, Item)],
     groups: &[MessageEnvelope],
-) -> BTreeMap<ItemId, ItemId> {
-    groups
-        .iter()
-        .filter_map(|group| Some((owner(group, items)?, group)))
-        .flat_map(|(owner, group)| group.members()[1..].iter().map(move |id| (*id, owner)))
-        .collect()
-}
-
-/// Whether every Chat-shaped envelope holds its message and calls adjacently.
-pub(in crate::openai) fn contiguous(items: &[(ItemId, Item)], groups: &[MessageEnvelope]) -> bool {
-    groups
-        .iter()
-        .filter(|group| owner(group, items).is_some())
-        .all(|group| {
-            let first = items.iter().position(|(id, _)| *id == group.members()[0]);
-            first.is_some_and(|first| {
-                group.members().iter().enumerate().all(|(offset, member)| {
-                    items
-                        .get(first + offset)
-                        .is_some_and(|(id, _)| id == member)
-                })
-            })
-        })
-}
-
-/// Envelopes for decoded Chat messages from `(call, message)` declarations.
-pub(in crate::openai) fn envelopes(
-    declarations: &[(ItemId, ItemId)],
-) -> Result<Vec<MessageEnvelope>, CodecError> {
-    let mut groups: Vec<(ItemId, Vec<ItemId>)> = vec![];
-    for (call, owner) in declarations {
-        match groups.iter_mut().find(|(id, _)| id == owner) {
-            Some((_, members)) => members.push(*call),
-            None => groups.push((*owner, vec![*owner, *call])),
+) -> Option<Ownership> {
+    let index = Index::new(items, groups);
+    let mut ownership = Ownership::default();
+    for group in groups {
+        if index.chat_owner(group).is_none() {
+            ownership.foreign_groups = true;
+            continue;
         }
+        if !index.adjacent(group) {
+            return None;
+        }
+        ownership.calls.extend(&group.members()[1..]);
     }
-    groups
-        .into_iter()
-        .map(|(owner, members)| {
-            Ok(MessageEnvelope::new(
-                GroupId::new(owner.scope(), owner.get()),
-                MessageEnvelopeRole::Assistant,
-                members,
-            )?)
-        })
-        .collect()
+    Some(ownership)
 }
