@@ -515,7 +515,8 @@ fn configuration_update_is_an_ordered_effort_item_not_a_settings_patch() {
     }
     .project_request(&request.task.semantic, |_| false)
     .unwrap()
-    .unwrap();
+    .unwrap()
+    .value;
     assert!(
         matches!(&scoped.items()[0].1, Item::ConfigurationUpdate(update)
             if update.effort.unwrap().scope == EffortScope::Response)

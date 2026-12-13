@@ -245,6 +245,8 @@ Hand-authored binding tables resolve missing positive tiers to the nearest suppo
 
 Numeric token budgets quantize against 6 canonical tiers (`minimal` to `max`) in [`ThinkingBudgets`](../../crates/morphiecore-lowering/src/reasoning.rs) by minimum absolute distance, ties upward. Requests whose thinking budget exceeds their explicit output ceiling reject pre-dispatch.
 
+When a configured conversion selects a preset, its receipt records the actual preset and intermediate controls. A subsequent model-level restriction records a separate transition; the final tier never determines the earlier preset.
+
 ### Bounded token-budget adaptation
 
 Output ceilings clamp to model maxima or adapt scope per [output-ceiling adaptation](#output-ceiling-adaptation). Beyond that, target-specific budget rules must explicitly specify the changed intent, target, finite bound, answer reserve, and evidence—never silently overriding numeric thinking intent or equating unknown capacity with unlimited capacity.

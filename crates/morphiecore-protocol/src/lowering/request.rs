@@ -1115,9 +1115,7 @@ fn project_semantic_with_table<'a>(
     let semantic = semantic_projection::project_tool_result_errors(semantic, table, &mut evidence)?;
     tool_delivery.retain_declared(semantic.as_ref());
     crate::anthropic::messages::check_signed_configuration_prefix(source, &semantic)?;
-    controls
-        .reasoning
-        .record(source, &semantic, &mut evidence)?;
+    evidence.extend(controls.reasoning);
     Ok((
         Conversion {
             value: semantic,

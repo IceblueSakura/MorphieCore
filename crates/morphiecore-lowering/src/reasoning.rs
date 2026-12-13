@@ -19,7 +19,11 @@
 //!   the higher effort level (via `std::cmp::Reverse(rank(*level))`).
 //! - **Ceiling Limits**: A thinking budget cannot exceed the client-specified
 //!   maximum output token ceiling.
-use crate::{CodecError, failure::CarrierReason};
+use crate::{
+    CodecError,
+    conversion::generation::{Conversion, Effect, Owner, ReasoningControls},
+    failure::CarrierReason,
+};
 use morphiecore_semantic::{task::generation::*, value::Presence};
 use std::borrow::Cow;
 
@@ -224,31 +228,6 @@ impl ReasoningRequestPolicy {
         Ok(())
     }
 
-    /// Emits a structured [`Effect::Reasoning`] evidence receipt.
-    pub fn receipt(
-        &self,
-        source: &GenerationRequest,
-        target: &GenerationRequest,
-    ) -> Result<crate::conversion::generation::Effect, CodecError> {
-        let preset_tokens = match &self.conversion {
-            ReasoningConversion::BudgetToEffort { table, .. } => target
-                .settings()
-                .effort
-                .as_ref()
-                .map(|effort| table.budget(effort.level))
-                .transpose()?,
-            ReasoningConversion::EffortToBudget { .. } => target.reasoning().budget_tokens,
-            _ => None,
-        };
-        Ok(crate::conversion::generation::Effect::Reasoning {
-            rule: crate::conversion::generation::RuleId::new(self.rule),
-            input: crate::conversion::generation::ReasoningControls::request(source),
-            output: crate::conversion::generation::ReasoningControls::request(target),
-            preset_tokens,
-            owner: crate::conversion::generation::Owner::Root,
-        })
-    }
-
     /// Projects a generation request according to the policy rules.
     ///
     /// Applies transformations to root generation settings and any item-level
@@ -257,13 +236,13 @@ impl ReasoningRequestPolicy {
         &self,
         source: &GenerationRequest,
         exact: impl Fn(&GenerationSettings) -> bool,
-    ) -> Result<Option<GenerationRequest>, CodecError> {
+    ) -> Result<Option<Conversion<GenerationRequest>>, CodecError> {
         source.validate()?;
         self.validate()?;
-        let settings = if exact(source.settings()) {
-            source.settings().clone()
+        let (settings, preset_tokens) = if exact(source.settings()) {
+            (source.settings().clone(), None)
         } else {
-            self.project(source.settings())?
+            self.project_settings(source.settings())?
         };
         let mut items = Cow::Borrowed(source.items());
         for (index, (_, item)) in source.items().iter().enumerate() {
@@ -298,14 +277,32 @@ impl ReasoningRequestPolicy {
         if let Cow::Owned(items) = items {
             target = target.with_items(items)?;
         }
-        Ok(Some(target))
+        // Capture this decision before model-specific mapping can change the tier.
+        let effect = Effect::Reasoning {
+            rule: self.rule.into(),
+            input: ReasoningControls::request(source),
+            output: ReasoningControls::request(&target),
+            preset_tokens,
+            owner: Owner::Root,
+        };
+        Ok(Some(Conversion {
+            value: target,
+            evidence: [effect].into_iter().collect(),
+        }))
     }
 
     /// Projects generation settings in accordance with the conversion policy.
     pub fn project(&self, source: &GenerationSettings) -> Result<GenerationSettings, CodecError> {
+        self.project_settings(source).map(|(settings, _)| settings)
+    }
+    fn project_settings(
+        &self,
+        source: &GenerationSettings,
+    ) -> Result<(GenerationSettings, Option<u64>), CodecError> {
         source.validate()?;
         self.validate()?;
         let mut target = source.clone();
+        let mut preset_tokens = None;
         match &self.conversion {
             ReasoningConversion::Scope { from, to, levels } => {
                 if let Some(control) = source.effort.as_ref()
@@ -330,7 +327,8 @@ impl ReasoningRequestPolicy {
                         target.reasoning.mode = Presence::Absent;
                     }
                     if target.effort.is_none() {
-                        let (level, _) = table.nearest(budget)?;
+                        let (level, tokens) = table.nearest(budget)?;
+                        preset_tokens = Some(tokens);
                         target.effort = Some(EffortControl {
                             scope: *scope,
                             level,
@@ -350,7 +348,8 @@ impl ReasoningRequestPolicy {
                     }
                     target.reasoning.presence = ReasoningPresence::Present;
                     target.reasoning.mode = Presence::Value(ReasoningMode::Budgeted);
-                    target.reasoning.budget_tokens = Some(table.budget(control.level)?);
+                    preset_tokens = Some(table.budget(control.level)?);
+                    target.reasoning.budget_tokens = preset_tokens;
                     target.effort = None;
                 }
             }
@@ -366,7 +365,7 @@ impl ReasoningRequestPolicy {
             }
         }
         target.validate()?;
-        Ok(target)
+        Ok((target, preset_tokens))
     }
 }
 

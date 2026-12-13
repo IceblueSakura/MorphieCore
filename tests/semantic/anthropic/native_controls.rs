@@ -337,13 +337,60 @@ fn output_defaults_check_budgets_after_selected_conversions() {
         0
     );
     target_caps.model_limits.allowed_effort = Some(vec![EffortLevel::High].into());
-    assert_eq!(
-        target_caps
-            .encode_request(&request, &target())
-            .unwrap()
-            .value["output_config"]["effort"],
-        "high"
-    );
+    for entries in [
+        SHARED_BUDGETS.entries,
+        vec![(EffortLevel::Low, 2048)].into(),
+    ] {
+        let ReasoningConversion::BudgetToEffort { table, .. } =
+            &mut target_caps.reasoning_policy.as_mut().unwrap().conversion
+        else {
+            unreachable!()
+        };
+        table.entries = entries;
+        let projected = target_caps.encode_request(&request, &target()).unwrap();
+        assert_eq!(projected.value["output_config"]["effort"], "high");
+        let decisions: Vec<_> = projected
+            .evidence
+            .iter()
+            .filter_map(|effect| {
+                let morphiecore::protocol::conversion::generation::Effect::Reasoning {
+                    input,
+                    output,
+                    preset_tokens,
+                    ..
+                } = effect
+                else {
+                    return None;
+                };
+                Some((
+                    effect.rule(),
+                    input.budget_tokens,
+                    input.effort.map(|e| e.level),
+                    output.effort.map(|e| e.level),
+                    *preset_tokens,
+                ))
+            })
+            .collect();
+        assert_eq!(
+            decisions,
+            [
+                (
+                    "synthetic.budget-to-effort.v1",
+                    Some(2048),
+                    None,
+                    Some(EffortLevel::Low),
+                    Some(2048)
+                ),
+                (
+                    "generation.project-effort.v1",
+                    None,
+                    Some(EffortLevel::Low),
+                    Some(EffortLevel::High),
+                    None
+                ),
+            ]
+        );
+    }
     assert_eq!(request, before);
 
     let mut settings = typed(None).task.semantic.settings().clone();

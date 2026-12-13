@@ -64,7 +64,8 @@ fn requests_reject_unselected_controls_while_incidental_reports_project() {
     let semantic = QUANTIZE
         .project_request(&request, |_| false)
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .value;
     assert_eq!(
         semantic.settings().effort.as_ref().unwrap().level,
         EffortLevel::XHigh

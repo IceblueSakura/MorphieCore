@@ -5,10 +5,9 @@ use std::borrow::Cow;
 use crate::{
     CodecError, ConversionFailure,
     capabilities::TargetCapabilities,
-    conversion::generation::{ConversionBoundary, EvidenceDelta, Owner},
+    conversion::generation::{ConversionBoundary, Effect, EvidenceDelta, Owner, ReasoningControls},
     disposition::{Disposition, Dispositions},
     failure::CarrierReason,
-    reasoning::ReasoningRequestPolicy,
 };
 use morphiecore_semantic::{task::generation::*, value::Presence};
 
@@ -121,24 +120,20 @@ pub fn collapse_configuration<'a>(
     Ok(semantic)
 }
 
-pub struct ControlProjection<'a, 'p> {
+pub struct ControlProjection<'a> {
     pub value: Cow<'a, GenerationRequest>,
     pub evidence: EvidenceDelta,
-    pub reasoning: ReasoningReceipts<'p>,
+    // Preserve receipt order and truncation priority relative to other projections.
+    pub reasoning: EvidenceDelta,
 }
 
-pub struct ReasoningReceipts<'p> {
-    policy: Option<&'p ReasoningRequestPolicy>,
-    effort_rule: Option<&'static str>,
-}
-
-pub fn project_controls<'a, 'p>(
+pub fn project_controls<'a>(
     mut semantic: Cow<'a, GenerationRequest>,
     source: &GenerationRequest,
-    target: TargetCapabilities<'p>,
+    target: TargetCapabilities<'_>,
     table: &mut Dispositions,
     mut evidence: EvidenceDelta,
-) -> Result<ControlProjection<'a, 'p>, ConversionFailure> {
+) -> Result<ControlProjection<'a>, ConversionFailure> {
     let mut initial = semantic.settings().clone();
     if !table.accepts(Feature::ReasoningActivation)
         && semantic
@@ -200,7 +195,7 @@ pub fn project_controls<'a, 'p>(
                 .map_err(CodecError::from)?,
         );
     }
-    let mut applied_policy = None;
+    let mut reasoning = EvidenceDelta::default();
     if let Some(policy) = target.policy()
         && let Some(copy) = policy.project_request(&semantic, |s| {
             if s.reasoning.budget_tokens.is_some() {
@@ -217,8 +212,8 @@ pub fn project_controls<'a, 'p>(
             }
         })?
     {
-        applied_policy = Some(policy);
-        semantic = Cow::Owned(copy);
+        reasoning = copy.evidence;
+        semantic = Cow::Owned(copy.value);
     }
     let mut settings = semantic.settings().clone();
     if target.named_tool_subsets && settings.parallel_tool_calls != Some(false) {
@@ -395,23 +390,33 @@ pub fn project_controls<'a, 'p>(
         evidence.push(rule.effect(ConversionBoundary::RequestProject));
     }
     let effort_levels = std::cell::LazyCell::new(|| target.levels());
-    let mut effort_rule = None;
     if let Some(effort) = settings.effort {
         if target.has_effort() {
-            if target.omit_unavailable_allocation_mode
+            let omit_mode = target.omit_unavailable_allocation_mode
                 && !target.has_budget()
                 && matches!(
                     settings.reasoning.mode.value(),
                     Some(ReasoningMode::Adaptive | ReasoningMode::Budgeted)
-                )
-            {
-                settings.reasoning.mode = Presence::Absent;
-                effort_rule = Some(super::disposition::EFFORT.id);
-            }
+                );
             let (mapped, rule) = target.map_effort(effort, &effort_levels)?;
-            settings.effort = Some(mapped);
-            if mapped != effort {
-                effort_rule = Some(rule);
+            if mapped != effort || omit_mode {
+                let input = ReasoningControls::from(&settings);
+                settings.effort = Some(mapped);
+                if omit_mode {
+                    settings.reasoning.mode = Presence::Absent;
+                }
+                reasoning.push(Effect::Reasoning {
+                    rule: if mapped != effort {
+                        rule
+                    } else {
+                        super::disposition::EFFORT.id
+                    }
+                    .into(),
+                    input,
+                    output: ReasoningControls::from(&settings),
+                    preset_tokens: None,
+                    owner: Owner::Root,
+                });
             }
         } else {
             settings.effort = None;
@@ -677,10 +682,7 @@ pub fn project_controls<'a, 'p>(
     Ok(ControlProjection {
         value: semantic,
         evidence,
-        reasoning: ReasoningReceipts {
-            policy: applied_policy,
-            effort_rule,
-        },
+        reasoning,
     })
 }
 
@@ -908,30 +910,6 @@ pub fn project_tool_result_errors<'a>(
         }
     }
     Ok(semantic)
-}
-
-impl ReasoningReceipts<'_> {
-    pub fn record(
-        self,
-        source: &GenerationRequest,
-        projected: &GenerationRequest,
-        evidence: &mut EvidenceDelta,
-    ) -> Result<(), ConversionFailure> {
-        if let Some(policy) = self.policy {
-            evidence.push(policy.receipt(source, projected)?);
-        }
-        if let Some(rule) = self.effort_rule {
-            use crate::conversion::generation::{Effect, ReasoningControls, RuleId};
-            evidence.push(Effect::Reasoning {
-                rule: RuleId::new(rule),
-                input: ReasoningControls::request(source),
-                output: ReasoningControls::request(projected),
-                preset_tokens: None,
-                owner: Owner::Root,
-            });
-        }
-        Ok(())
-    }
 }
 
 fn project_cache(
