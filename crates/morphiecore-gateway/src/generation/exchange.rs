@@ -256,21 +256,37 @@ async fn select_candidates(
 }
 pub(crate) enum Recovery {
     Disabled,
-    Eligible,
-    Retry { until: Instant, ready: AtomicBool },
+    Eligible(Duration),
+    Retry {
+        initial: ApiError,
+        until: Instant,
+        ready: AtomicBool,
+    },
 }
 
 impl Recovery {
+    /// Only the original, unpublished send may open a recovery window.
+    pub(super) fn budget_for(&self, error: ApiError, state: &Status) -> Option<Duration> {
+        match self {
+            Self::Eligible(budget)
+                if error.recovery.retryable && !state.published.load(Ordering::Acquire) =>
+            {
+                Some(*budget)
+            }
+            _ => None,
+        }
+    }
+
     fn deadline(&self) -> Option<Instant> {
         match self {
-            Self::Retry { until, ready } if !ready.load(Ordering::Acquire) => Some(*until),
+            Self::Retry { until, ready, .. } if !ready.load(Ordering::Acquire) => Some(*until),
             _ => None,
         }
     }
 
     /// Projection can cross the deadline within a single poll of the attempt.
     pub(super) fn mark_ready(&self, trace: &Trace) -> Result<(), ApiError> {
-        if let Self::Retry { until, ready } = self
+        if let Self::Retry { until, ready, .. } = self
             && !ready.load(Ordering::Acquire)
         {
             if Instant::now() >= *until {
@@ -403,11 +419,10 @@ pub(crate) async fn produce_chain(
         let mut prepared = None;
         let mut planned = Some(planned);
         let mut recovery = if observed.is_none() && !recovery_budget.is_zero() {
-            Recovery::Eligible
+            Recovery::Eligible(recovery_budget)
         } else {
             Recovery::Disabled
         };
-        let mut initial_failure = None;
         let error = 'sends: {
             for ordinal in 1..=2 {
                 let mut send_started = false;
@@ -446,7 +461,7 @@ pub(crate) async fn produce_chain(
                                 .evidence
                                 .clone(),
                         );
-                        if ordinal == 2 {
+                        if matches!(recovery, Recovery::Retry { .. }) {
                             let available = candidate.secret.availability_for_request().await?;
                             if available != state.material_revision() {
                                 return Err(ApiError::new(
@@ -558,43 +573,36 @@ pub(crate) async fn produce_chain(
                     Err(mut error) => {
                         // A retry that never reached the upstream adds no evidence;
                         // the client sees the failure that triggered it.
-                        if ordinal == 2 && !send_started {
-                            error = initial_failure.expect("retained initial failure");
+                        if !send_started && let Recovery::Retry { initial, .. } = &recovery {
+                            error = *initial;
                         }
 
                         // Anchor the recovery clock to observation, not error-body cleanup.
-                        let observed_at =
-                            state.head().map_or_else(Instant::now, |failure| failure.at);
-                        let until = (observed_at + recovery_budget).min(deadline);
-                        let retry = matches!(recovery, Recovery::Eligible)
-                            && error.recovery.retryable
-                            && !lane.state.published.load(Ordering::Acquire)
-                            && Instant::now() < until;
-                        trace.end_candidate(
-                            Some(error.diagnostic_code()),
-                            retry
-                                && error.retry_after.is_none_or(|seconds| {
-                                    Duration::from_secs(seconds)
-                                        < until.saturating_duration_since(observed_at)
-                                }),
-                        );
-                        if !retry {
+                        let observed_at = state.first_failure_at().unwrap_or_else(Instant::now);
+                        let delay = error.retry_after.map(Duration::from_secs);
+                        let retry = recovery
+                            .budget_for(error, lane.state)
+                            .map(|budget| (observed_at + budget).min(deadline))
+                            .filter(|until| {
+                                Instant::now() < *until
+                                    && delay.is_none_or(|wait| {
+                                        wait < until.saturating_duration_since(observed_at)
+                                    })
+                            });
+                        trace.end_candidate(Some(error.diagnostic_code()), retry.is_some());
+                        let Some(until) = retry else {
                             break 'sends error;
-                        }
-                        initial_failure = Some(error);
+                        };
                         state.retain_attempt(error);
                         // The attempt future and response have been dropped before any wait/send.
-                        if let Some(seconds) = error.retry_after {
-                            let delay = Duration::from_secs(seconds);
-                            if delay >= until.saturating_duration_since(observed_at) {
-                                break 'sends error;
-                            }
+                        if let Some(delay) = delay {
                             tokio::time::sleep_until(observed_at + delay).await;
                         }
                         if Instant::now() >= until {
                             break 'sends error;
                         }
                         recovery = Recovery::Retry {
+                            initial: error,
                             until,
                             ready: AtomicBool::new(false),
                         };
@@ -790,6 +798,7 @@ async fn recovery_expiry_beats_first_readiness_on_the_same_poll() {
         let now = Instant::now();
         let (send, receive) = tokio::sync::oneshot::channel();
         let recovery = Recovery::Retry {
+            initial: ApiError::failure(503, b"", None),
             until: now + Duration::from_secs(1),
             ready: AtomicBool::new(false),
         };

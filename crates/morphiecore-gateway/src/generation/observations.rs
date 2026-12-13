@@ -41,6 +41,11 @@ impl Observations {
         self.failures.lock().expect("failure state").head
     }
 
+    pub(super) fn first_failure_at(&self) -> Option<Instant> {
+        let state = self.failures.lock().expect("failure state");
+        state.head.or(state.interruption).map(|failure| failure.at)
+    }
+
     /// A timer winning a select drops the read before local delivery starts.
     pub(super) async fn wait<T>(&self, io: impl Future<Output = T>) -> T {
         struct Waiting<'a>(&'a AtomicBool);

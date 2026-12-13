@@ -9,6 +9,7 @@ async fn recovery_clock_stops_at_content_not_headers_or_lifecycle_and_keeps_heal
         "content",
         "silent",
         "lifecycle",
+        "stalled-error-body",
         "deadline",
         "quota",
         "malformed",
@@ -38,7 +39,13 @@ async fn recovery_clock_stops_at_content_not_headers_or_lifecycle_and_keeps_heal
         };
         let no_retry = matches!(
             mode,
-            "zero" | "longhint" | "dayhint" | "datehint" | "overflowhint" | "inbandlonghint"
+            "zero"
+                | "longhint"
+                | "dayhint"
+                | "datehint"
+                | "overflowhint"
+                | "inbandlonghint"
+                | "stalled-error-body"
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -64,6 +71,10 @@ async fn recovery_clock_stops_at_content_not_headers_or_lifecycle_and_keeps_heal
                         tokio::time::sleep(Duration::from_millis(100)).await;
                     }
                     calls.send((ordinal, Instant::now())).await.unwrap();
+                    if mode == "stalled-error-body" {
+                        let body = futures_util::stream::pending::<Result<Bytes, std::io::Error>>();
+                        return (StatusCode::SERVICE_UNAVAILABLE, Body::from_stream(body)).into_response();
+                    }
                     if ordinal == 1 && matches!(mode, "inband" | "inbandhint" | "inbandlonghint") {
                         let mut response = ([("content-type", "text/event-stream")],
                             "data: {\"id\":\"discarded-id\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"fixture-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\ndata: {\"error\":{\"code\":503,\"message\":\"synthetic\"}}\n\n").into_response();
@@ -211,6 +222,15 @@ async fn recovery_clock_stops_at_content_not_headers_or_lifecycle_and_keeps_heal
                 }
                 result = None;
                 tokio::time::resume();
+            } else if mode == "stalled-error-body" {
+                // Cleanup spends the original one-second window. No new send or
+                // cooldown starts when the unresponsive error body is dropped.
+                result = Some(
+                    tokio::time::timeout(Duration::from_secs(4), producer)
+                        .await
+                        .unwrap(),
+                );
+                assert!(first_response.elapsed() >= Duration::from_secs(1));
             } else if no_retry || matches!(mode, "quota" | "malformed" | "twice") {
                 result = Some(producer.await);
             } else if matches!(mode, "hint" | "inband" | "inbandhint") {
@@ -392,7 +412,14 @@ async fn recovery_clock_stops_at_content_not_headers_or_lifecycle_and_keeps_heal
             .unavailable(&candidate.health, Instant::now());
         if matches!(
             mode,
-            "content" | "hint" | "inband" | "inbandhint" | "empty" | "silent" | "lifecycle"
+            "content"
+                | "hint"
+                | "inband"
+                | "inbandhint"
+                | "empty"
+                | "silent"
+                | "lifecycle"
+                | "stalled-error-body"
         ) {
             assert!(
                 cooling.is_none(),

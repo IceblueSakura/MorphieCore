@@ -1727,6 +1727,7 @@ async fn attempt_wait_attribution_and_hold_deadline_are_explicit() {
     tokio::time::pause();
     {
         let observations = crate::generation::observations::Observations::default();
+        let recovery = crate::generation::exchange::Recovery::Eligible(Duration::from_secs(30));
         let work = crate::generation::intake::produce_candidate(
             &held_entry,
             candidate,
@@ -1736,7 +1737,7 @@ async fn attempt_wait_attribution_and_hold_deadline_are_explicit() {
             source.into(),
             &gate.state.limits,
             &lane,
-            &crate::generation::exchange::Recovery::Eligible,
+            &recovery,
             &observations,
             &mut trace,
         );

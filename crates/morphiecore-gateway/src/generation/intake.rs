@@ -130,7 +130,7 @@ async fn produce(
     trace: &mut Trace,
 ) -> Result<Completion, ApiError> {
     let stream = delivery.is_streaming();
-    let hold = matches!(recovery, Recovery::Eligible);
+    let hold = matches!(recovery, Recovery::Eligible(_));
     let retry_after = crate::error::retry_after(upstream.headers());
     let json = attempt.static_body().is_some();
     let mut capture = trace.capture.as_ref().map(|capture| {
@@ -233,13 +233,7 @@ async fn produce(
                     trace,
                 );
                 observations.observe_failure(failure);
-                if hold
-                    && failure.recovery.retryable
-                    && !lane
-                        .state
-                        .published
-                        .load(std::sync::atomic::Ordering::Acquire)
-                {
+                if recovery.budget_for(failure, lane.state).is_some() {
                     retry_failure = Some(failure);
                 }
             }
@@ -361,13 +355,7 @@ async fn produce(
         ));
         if let Some(failure) = failure {
             observations.observe_failure(failure);
-            if hold
-                && failure.recovery.retryable
-                && !lane
-                    .state
-                    .published
-                    .load(std::sync::atomic::Ordering::Acquire)
-            {
+            if recovery.budget_for(failure, lane.state).is_some() {
                 return Err(failure);
             }
             if !delivery.carries_failed_responses() {
@@ -517,16 +505,12 @@ pub(crate) async fn produce_candidate(
             b"",
             Observation::Pending,
         ));
-        let budget = limits
-            .provider_recovery
-            .get(candidate.provider.id.as_str())
-            .cloned()
-            .unwrap_or_default()
-            .recovery_timeout_ms;
-        let cleanup_deadline = observations
-            .head()
-            .filter(|failure| failure.error.recovery.retryable && budget > 0)
-            .map(|failure| failure.at + std::time::Duration::from_millis(budget));
+        // The retry already runs under the original clock in drive_attempt.
+        let cleanup_deadline = observations.head().and_then(|failure| {
+            recovery
+                .budget_for(failure.error, lane.state)
+                .map(|budget| failure.at + budget)
+        });
         let read = observations.wait(error_body(upstream, observations, trace));
         let (body, observation) = match cleanup_deadline {
             Some(until) => tokio::time::timeout_at(until, read)
@@ -739,7 +723,7 @@ mod tests {
             &mut attempt,
             &mut delivery,
             &lane,
-            &Recovery::Eligible,
+            &Recovery::Eligible(std::time::Duration::from_secs(30)),
             &Observations::default(),
             1 << 20,
             &mut trace,
