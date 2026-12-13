@@ -356,7 +356,7 @@ async fn explicit_decision_routes_send_only_their_bound_native_operation() {
         .unwrap()
         .with_decisions(routes)
         .unwrap();
-    let gateway = Gateway::new(
+    let mut gateway = Gateway::new(
         topology,
         TaskEntries {
             decisions: ["luna", "jev"]
@@ -385,6 +385,8 @@ async fn explicit_decision_routes_send_only_their_bound_native_operation() {
         }
         request.body(Body::from(body.to_string())).unwrap()
     };
+    let (sink, records) = crate::diagnostics::Sink::memory_at(crate::LogLevel::Info);
+    Arc::get_mut(&mut gateway.state).unwrap().diagnostics = Some(sink);
     let router = gateway.router();
     let openai = json!({"model":"luna","input":"red","questions":[
         {"name":"color","type":"predicate","instructions":"Is it red?"}
@@ -423,6 +425,16 @@ async fn explicit_decision_routes_send_only_their_bound_native_operation() {
         let result: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(result["model"], model);
         assert_eq!(result.pointer(pointer), Some(&json!(probability)));
+        let logs = records.logs();
+        let summary = logs
+            .iter()
+            .find(|row| row["name"] == "gateway.operation.finished")
+            .unwrap();
+        assert_eq!(
+            summary["attributes"]["morphiecore.operation"], "decision",
+            "{path}"
+        );
+        records.reset();
     }
     let mut wrong_model = systemone;
     wrong_model["model"] = json!("luna");

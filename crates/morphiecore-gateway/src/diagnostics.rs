@@ -30,6 +30,7 @@ pub(super) fn operation(path: &str) -> &'static str {
             "interactions"
         }
         "/v1/embeddings" => "embeddings",
+        "/v1/decisions" | "/typesafe/v1/systemone" => "decision",
         "/v1/images/generations" | "/v1/images/edits" => "images",
         "/v1/audio/speech" => "speech",
         "/v1/audio/transcriptions" => "transcription",

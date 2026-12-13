@@ -44,7 +44,6 @@ Resume at the first unblocked row, in order. Check the current code and [issue r
 
 | ID | Remaining work | Exit evidence or decision gate |
 |---|---|---|
-| C04 | Decision diagnostics (`diagnostics.rs`) | Both HTTP families and embedded evaluations identify Decision; retain distinct client error formats. |
 | C05 | [Post-call text replay](unscheduled-issues.md#protocol-boundaries) | Select the Chat-only loss rule before reordering. Check single and interleaved calls, adjacent results, intact IDs and unchanged source/Responses order. |
 | C06 | [Cache attribution](unscheduled-issues.md#routing-qualification) | Separate observable target and usage from unobserved forwarded key. Define a bounded discriminator before changing routing; no broader sweep. |
 | C07 | [Agent workflows](unscheduled-issues.md#content-and-client-qualification) | Select one current client and binding with a reachable gap; distinguish full tool continuation from reduced inventories and synthetic checks. |
