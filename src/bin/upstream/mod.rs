@@ -5,16 +5,13 @@ mod wire;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use morphiecore::{
-    account::{AccountCredential, Accounts},
+    account::{AccountCredential, Accounts, BoundAccount},
     credential::{
         CredentialError, CredentialManager, Secret, builtin_drivers, default_config_directory,
         resolve_store_directory,
     },
     execution::UpstreamRequest,
-    provider::{
-        AuthScheme, CredentialKind, EndpointPath, ProviderDefinition, ProviderOperation,
-        SecretMaterial, catalog,
-    },
+    provider::{CredentialKind, ProviderDefinition, ProviderOperation, SecretMaterial, catalog},
     transport::http::HttpTransport,
 };
 use serde_json::{Value, json};
@@ -91,17 +88,6 @@ impl Protocol {
             Self::GoogleDecisions => ProviderOperation::GoogleDecisions,
         }
     }
-    fn name(self) -> &'static str {
-        match self {
-            Self::OpenaiChat => "openai-chat",
-            Self::OpenaiResponses => "openai-responses",
-            Self::Anthropic => "anthropic",
-            Self::Google => "google",
-            Self::OpenaiDecisions => "openai-decisions",
-            Self::TypesafeSystemOne => "typesafe-system-one",
-            Self::GoogleDecisions => "google-decisions",
-        }
-    }
 }
 #[derive(Debug, thiserror::Error)]
 pub(super) enum Error {
@@ -133,10 +119,10 @@ pub(super) enum Error {
         code: Option<morphiecore::protocol::failure::FailureCode>,
     },
 }
+/// Credential-free preflight. The selected account owns the effective HTTP target.
 struct Plan {
-    provider: ProviderDefinition,
-    path: EndpointPath,
-    auth: AuthScheme,
+    provider: &'static ProviderDefinition,
+    operation: ProviderOperation,
     probe: Option<wire::Prepared>,
 }
 impl Command {
@@ -159,7 +145,8 @@ impl Command {
             return Err(Error::Invalid);
         }
         let provider = catalog::get(&target.provider).ok_or(Error::Provider)?;
-        let entry = provider.entry(self.operation()).ok_or(Error::Endpoint)?;
+        let operation = self.operation();
+        let entry = provider.entry(operation).ok_or(Error::Endpoint)?;
         let siwc = entry.auth.kind() == CredentialKind::OAuth("openai");
         let probe = match self {
             Self::Models(_) => None,
@@ -177,9 +164,8 @@ impl Command {
             }
         };
         Ok(Plan {
-            provider: provider.clone(),
-            path: entry.path.clone(),
-            auth: entry.auth,
+            provider,
+            operation,
             probe,
         })
     }
@@ -201,7 +187,7 @@ async fn credential(binding: &AccountCredential) -> Result<(Secret, bool), Error
     }
 }
 pub async fn execute(options: Options) -> Result<Value, Error> {
-    let mut plan = options.command.plan()?;
+    let plan = options.command.plan()?;
     let target = options.command.target();
     let transport = HttpTransport::new(target.proxy.as_deref()).map_err(|_| Error::Invalid)?;
     let root = resolve_store_directory(target.store.clone())?;
@@ -213,22 +199,18 @@ pub async fn execute(options: Options) -> Result<Value, Error> {
     let (_, account) = accounts
         .account(&target.provider, &target.account)
         .map_err(|_| Error::Account)?;
-    let drivers = if matches!(plan.auth.kind(), CredentialKind::OAuth(_)) {
+    let drivers = if matches!(plan.provider.auth.kind(), CredentialKind::OAuth(_)) {
         builtin_drivers(target.proxy.as_deref())?
     } else {
         vec![]
     };
     let manager = CredentialManager::new(root, drivers)?;
     let binding = account
-        .bind(&plan.provider, &manager)
+        .bind(plan.provider, &manager)
         .map_err(|_| Error::Account)?;
-    plan.provider = binding.provider;
-    let operation = options.command.operation();
-    let entry = plan.provider.entry(operation).ok_or(Error::Endpoint)?;
-    plan.path = entry.path.clone();
     tokio::time::timeout(
         Duration::from_secs(target.timeout_seconds),
-        run(&options.command, plan, &binding.credential, &transport),
+        run(&options.command, plan, &binding, &transport),
     )
     .await
     .map_err(|_| Error::Timeout)?
@@ -236,38 +218,39 @@ pub async fn execute(options: Options) -> Result<Value, Error> {
 async fn run(
     command: &Command,
     plan: Plan,
-    binding: &AccountCredential,
+    binding: &BoundAccount,
     transport: &HttpTransport,
 ) -> Result<Value, Error> {
     let start = Instant::now();
     let target = command.target();
     let stream = plan.probe.as_ref().is_some_and(wire::Prepared::streaming);
-    let (secret, refreshed) = credential(binding).await?;
+    let entry = binding
+        .provider
+        .entry(plan.operation)
+        .ok_or(Error::Endpoint)?;
+    let (secret, refreshed) = credential(&binding.credential).await?;
     let material = SecretMaterial::new(secret.expose()).map_err(|_| Error::Invalid)?;
-    let mut headers = vec![(
-        "accept".into(),
-        if stream {
-            "text/event-stream"
-        } else {
-            "application/json"
-        }
-        .into(),
-    )];
+    let expected = if stream {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
+    let mut headers = vec![("accept".into(), expected.into())];
     if plan.probe.is_some() {
         headers.push(("content-type".into(), "application/json".into()));
     }
-    if matches!(command, Command::Probe(options) if options.protocol == Protocol::Anthropic) {
+    if plan.operation == ProviderOperation::Messages {
         headers.push((
             "anthropic-version".into(),
             morphiecore::protocol::anthropic::messages::API_VERSION.into(),
         ));
     }
     let prepared = UpstreamRequest {
-        origin: plan.provider.origin.as_str().into(),
-        path: plan.path.as_str().into(),
+        origin: binding.provider.origin.as_str().into(),
+        path: entry.path.as_str().into(),
         method: if plan.probe.is_some() { "POST" } else { "GET" },
         safe_headers: headers,
-        auth_header: plan.auth.auth_header(&material),
+        auth_header: entry.auth.auth_header(&material),
         body: plan
             .probe
             .as_ref()
@@ -290,11 +273,6 @@ async fn run(
     if status != 200 {
         return Err(Error::Http(status));
     }
-    let expected = if stream {
-        "text/event-stream"
-    } else {
-        "application/json"
-    };
     match response.headers().get("content-type") {
         None if stream => {}
         Some(value) => {
@@ -336,7 +314,11 @@ async fn run(
         return Ok(value);
     };
     let result = plan.probe.ok_or(Error::Invalid)?.complete(&bytes)?;
-    let report = json!({"operation":"probe", "provider":target.provider, "model":options.model, "protocol":options.protocol.name(), "http_status":status, "requests":1, "oauth_refreshed":refreshed, "elapsed_ms":start.elapsed().as_millis(), "response_bytes":bytes.len(), "result":result});
+    let protocol = options
+        .protocol
+        .to_possible_value()
+        .expect("registered CLI protocol");
+    let report = json!({"operation":"probe", "provider":target.provider, "model":options.model, "protocol":protocol.get_name(), "http_status":status, "requests":1, "oauth_refreshed":refreshed, "elapsed_ms":start.elapsed().as_millis(), "response_bytes":bytes.len(), "result":result});
     if contains_secret(&report, secret.expose()) {
         return Err(Error::Response);
     }

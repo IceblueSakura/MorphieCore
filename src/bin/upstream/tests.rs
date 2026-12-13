@@ -4,6 +4,7 @@ use morphiecore::credential::{
     AuthDriver, Credential, DriverFuture, Grant, LoginObserver, LoginOptions, PendingRenewal,
     Renewal, VerifiedIdentity,
 };
+use morphiecore::provider::AuthScheme;
 use morphiecore_test_support::filesystem;
 use std::sync::{
     Arc, Mutex,
@@ -27,7 +28,10 @@ fn command(args: &[&str]) -> Command {
 fn shared_metadata_selects_targets_without_cli_endpoint_overrides() {
     let plan = command(&["models", "deepseek"]).plan().unwrap();
     assert_eq!(plan.provider.origin.as_str(), "https://api.deepseek.com");
-    assert_eq!(plan.path.as_str(), "/models");
+    assert_eq!(
+        plan.provider.entry(plan.operation).unwrap().path.as_str(),
+        "/models"
+    );
     assert!(plan.probe.is_none());
     let plan = command(&[
         "probe",
@@ -39,7 +43,10 @@ fn shared_metadata_selects_targets_without_cli_endpoint_overrides() {
     ])
     .plan()
     .unwrap();
-    assert_eq!(plan.path.as_str(), "/beta/chat/completions");
+    assert_eq!(
+        plan.provider.entry(plan.operation).unwrap().path.as_str(),
+        "/beta/chat/completions"
+    );
     assert_eq!(
         plan.probe.unwrap().body,
         json!({"model":"not-in-catalog","messages":[{"role":"user","content":"Reply with the single word OK."}],"stream":false})
@@ -125,8 +132,9 @@ fn native_probe_paths_and_headers_follow_the_shared_entries() {
         let plan = command(&["probe", provider, "--protocol", protocol, "--model", "new"])
             .plan()
             .unwrap();
-        assert_eq!(plan.path.as_str(), path);
-        assert_eq!(plan.auth, auth);
+        let entry = plan.provider.entry(plan.operation).unwrap();
+        assert_eq!(entry.path.as_str(), path);
+        assert_eq!(entry.auth, auth);
         assert_eq!(plan.probe.unwrap().body, body);
     }
     for model in ["", "x y", "x\ny"] {
@@ -156,10 +164,11 @@ fn google_decision_rejects_contradictory_reports() {
 
 #[test]
 fn decision_probe_uses_native_shape_and_requires_the_requested_answer() {
-    for (provider, protocol, path, input_key, answer) in [
+    for (provider, protocol, name, path, input_key, answer) in [
         (
             "openai",
             Protocol::OpenaiDecisions,
+            "openai-decisions",
             "/v1/decisions",
             "input",
             json!([{"name":"damaged","type":"predicate","probability":0.9}]),
@@ -167,6 +176,7 @@ fn decision_probe_uses_native_shape_and_requires_the_requested_answer() {
         (
             "typesafe",
             Protocol::TypesafeSystemOne,
+            "typesafe-system-one",
             "/v1/systemone",
             "state",
             json!({"damaged":{"type":"noul","noul":0.9}}),
@@ -174,22 +184,19 @@ fn decision_probe_uses_native_shape_and_requires_the_requested_answer() {
         (
             "google",
             Protocol::GoogleDecisions,
+            "google-decisions",
             "/v1beta/decisions",
             "input",
             json!({"0":{"type":"noul","noul":0.9,"confidence":0.9}}),
         ),
     ] {
-        let plan = command(&[
-            "probe",
-            provider,
-            "--protocol",
-            protocol.name(),
-            "--model",
-            "new",
-        ])
-        .plan()
-        .unwrap();
-        assert_eq!(plan.path.as_str(), path);
+        let plan = command(&["probe", provider, "--protocol", name, "--model", "new"])
+            .plan()
+            .unwrap();
+        assert_eq!(
+            plan.provider.entry(plan.operation).unwrap().path.as_str(),
+            path
+        );
         let prepared = plan.probe.unwrap();
         let body = &prepared.body;
         assert_eq!(body[input_key], "The package arrived with a broken screen.");
