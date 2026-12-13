@@ -5,7 +5,7 @@ mod wire;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use morphiecore::{
-    account::{Account, AccountCredential, Accounts},
+    account::{AccountCredential, Accounts},
     credential::{
         CredentialError, CredentialManager, Secret, builtin_drivers, default_config_directory,
         resolve_store_directory,
@@ -185,33 +185,19 @@ impl Command {
     }
 }
 /// Only the configured account is borrowed. Maintenance never selects another.
-async fn credential(
-    manager: &CredentialManager,
-    account: &Account,
-    binding: &AccountCredential,
-) -> Result<(Secret, bool), Error> {
+async fn credential(binding: &AccountCredential) -> Result<(Secret, bool), Error> {
     match binding {
         AccountCredential::ApiKey(key) => Ok((key.borrow()?, false)),
-        AccountCredential::OAuth(binding) => {
-            let profile = binding.profile();
-            let alias = &account.credential.alias;
-            let pending = manager
-                .list(Some(profile))?
-                .iter()
-                .any(|s| &s.account == alias && s.renewal_pending);
-            if pending {
-                manager.refresh(profile, alias).await?;
-                return Ok((binding.borrow()?.access, true));
+        AccountCredential::OAuth(binding) => match binding.borrow() {
+            Ok(grant) => Ok((grant.access, false)),
+            // Pending verification has no borrowable grant. Recheck identity and
+            // eligibility under the account lock, then borrow the winning revision.
+            Err(CredentialError::Expired | CredentialError::LoginRequired) => {
+                let refreshed = binding.refresh_if_due(0, &Default::default()).await?;
+                Ok((binding.borrow()?.access, refreshed))
             }
-            match binding.borrow() {
-                Ok(grant) => Ok((grant.access, false)),
-                Err(CredentialError::Expired) => {
-                    manager.refresh(profile, alias).await?;
-                    Ok((binding.borrow()?.access, true))
-                }
-                Err(error) => Err(error.into()),
-            }
-        }
+            Err(error) => Err(error.into()),
+        },
     }
 }
 pub async fn execute(options: Options) -> Result<Value, Error> {
@@ -242,14 +228,7 @@ pub async fn execute(options: Options) -> Result<Value, Error> {
     plan.path = entry.path.clone();
     tokio::time::timeout(
         Duration::from_secs(target.timeout_seconds),
-        run(
-            &options.command,
-            plan,
-            account,
-            &binding.credential,
-            &manager,
-            &transport,
-        ),
+        run(&options.command, plan, &binding.credential, &transport),
     )
     .await
     .map_err(|_| Error::Timeout)?
@@ -257,15 +236,13 @@ pub async fn execute(options: Options) -> Result<Value, Error> {
 async fn run(
     command: &Command,
     plan: Plan,
-    account: &Account,
     binding: &AccountCredential,
-    manager: &CredentialManager,
     transport: &HttpTransport,
 ) -> Result<Value, Error> {
     let start = Instant::now();
     let target = command.target();
     let siwc = plan.auth.kind() == CredentialKind::OAuth("openai");
-    let (secret, refreshed) = credential(manager, account, binding).await?;
+    let (secret, refreshed) = credential(binding).await?;
     let material = SecretMaterial::new(secret.expose()).map_err(|_| Error::Invalid)?;
     let mut headers = vec![(
         "accept".into(),

@@ -1,10 +1,12 @@
 use super::*;
+use morphiecore::account::Account;
 use morphiecore::credential::{
-    AuthDriver, Credential, DriverFuture, Grant, LoginObserver, LoginOptions, VerifiedIdentity,
+    AuthDriver, Credential, DriverFuture, Grant, LoginObserver, LoginOptions, PendingRenewal,
+    Renewal, VerifiedIdentity,
 };
 use morphiecore_test_support::filesystem;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
 
@@ -226,32 +228,20 @@ async fn diagnostics_select_only_the_configured_named_account_without_alias_bypa
     let (provider, primary) = accounts.account("deepseek", "primary").unwrap();
     let pinned = primary.bind(provider, &manager).unwrap();
     assert_eq!(
-        credential(&manager, primary, &pinned.credential)
-            .await
-            .unwrap()
-            .0
-            .expose(),
+        credential(&pinned.credential).await.unwrap().0.expose(),
         "synthetic-first"
     );
     manager
         .set_api_key_enabled("deepseek", "one", first.revision, false)
         .unwrap();
-    assert!(
-        credential(&manager, primary, &pinned.credential)
-            .await
-            .is_err()
-    );
+    assert!(credential(&pinned.credential).await.is_err());
     let selected = command(&["models", "deepseek", "--account", "backup"]);
     let (provider, backup) = accounts
         .account("deepseek", &selected.target().account)
         .unwrap();
     let bound = backup.bind(provider, &manager).unwrap();
     assert_eq!(
-        credential(&manager, backup, &bound.credential)
-            .await
-            .unwrap()
-            .0
-            .expose(),
+        credential(&bound.credential).await.unwrap().0.expose(),
         "synthetic-second"
     );
 }
@@ -335,9 +325,14 @@ fn probe_success_requires_text_and_an_honest_terminal() {
 }
 
 struct Driver {
-    refreshes: Arc<AtomicUsize>,
+    refreshes: AtomicUsize,
     expired: bool,
-    fail: bool,
+    renewal: Renew,
+}
+enum Renew {
+    Verified,
+    InvalidGrant,
+    Pending(Mutex<Option<CredentialError>>),
 }
 fn grant(access: &str, expiry: Option<u64>) -> Grant {
     Grant {
@@ -386,34 +381,91 @@ impl AuthDriver for Driver {
         _: &'a str,
         _: &'a VerifiedIdentity,
         _: &'a Credential,
-    ) -> DriverFuture<'a, morphiecore::credential::Renewal> {
+    ) -> DriverFuture<'a, Renewal> {
         Box::pin(async move {
             self.refreshes.fetch_add(1, Ordering::SeqCst);
-            if self.fail {
-                Err(CredentialError::InvalidGrant)
-            } else {
-                Ok(morphiecore::credential::Renewal::Verified(grant(
-                    "synthetic-new-access",
-                    None,
-                )))
+            match self.renewal {
+                Renew::InvalidGrant => Err(CredentialError::InvalidGrant),
+                Renew::Verified => Ok(Renewal::Verified(grant("synthetic-new-access", None))),
+                Renew::Pending(_) => Ok(Renewal::Pending(PendingRenewal {
+                    credential: grant("synthetic-pending", None).credential,
+                    verify_id_token: false,
+                    requires_manual_verification: false,
+                })),
             }
         })
+    }
+    fn verify_renewal<'a>(
+        &'a self,
+        _: &'a str,
+        identity: &'a VerifiedIdentity,
+        _: &'a PendingRenewal,
+    ) -> DriverFuture<'a, VerifiedIdentity> {
+        Box::pin(async move {
+            let Renew::Pending(first_error) = &self.renewal else {
+                panic!("unexpected renewal verification");
+            };
+            if let Some(error) = first_error.lock().unwrap().take() {
+                return Err(error);
+            }
+            Ok(identity.clone())
+        })
+    }
+}
+#[tokio::test]
+async fn probe_only_resumes_transient_pending_verification() {
+    for (error, transient) in [
+        (CredentialError::Denied, false),
+        (CredentialError::Network, true),
+    ] {
+        let directory = filesystem::private_directory();
+        let driver = Arc::new(Driver {
+            refreshes: AtomicUsize::new(0),
+            expired: true,
+            renewal: Renew::Pending(Mutex::new(Some(error))),
+        });
+        let manager = CredentialManager::new(directory.path(), vec![driver.clone()]).unwrap();
+        manager
+            .login("grok", "one", LoginOptions::default(), |_| {})
+            .await
+            .unwrap();
+        let binding = AccountCredential::OAuth(manager.bind_access("grok", "one").unwrap());
+        let failure = manager.refresh("grok", "one").await.unwrap_err();
+        assert_eq!(
+            failure,
+            if transient {
+                CredentialError::Network
+            } else {
+                CredentialError::Denied
+            }
+        );
+        let result = credential(&binding).await;
+        assert_eq!(driver.refreshes.load(Ordering::SeqCst), 1);
+        if transient {
+            let (access, refreshed) = result.unwrap();
+            assert!(refreshed);
+            assert_eq!(access.expose(), "synthetic-pending");
+        } else {
+            assert!(result.is_err());
+            assert!(manager.refresh("grok", "one").await.is_ok());
+        }
     }
 }
 #[tokio::test]
 async fn expired_oauth_refreshes_once_through_manager_and_persists_without_rebinding_identity() {
     for (expired, fail) in [(true, false), (false, false), (true, true)] {
         let directory = filesystem::private_directory();
-        let refreshes = Arc::new(AtomicUsize::new(0));
-        let manager = CredentialManager::new(
-            directory.path(),
-            vec![Arc::new(Driver {
-                refreshes: refreshes.clone(),
-                expired,
-                fail,
-            })],
-        )
-        .unwrap();
+        let driver = Arc::new(Driver {
+            refreshes: AtomicUsize::new(0),
+            expired,
+            renewal: if fail {
+                Renew::InvalidGrant
+            } else {
+                Renew::Verified
+            },
+        });
+        let manager = CredentialManager::new(directory.path(), vec![driver.clone()]).unwrap();
+        let refreshes = &driver.refreshes;
         manager
             .login("grok", "one", LoginOptions::default(), |_| {})
             .await
@@ -430,7 +482,7 @@ async fn expired_oauth_refreshes_once_through_manager_and_persists_without_rebin
             .bind(catalog::get("grok").unwrap(), &manager)
             .unwrap();
         assert_eq!(refreshes.load(Ordering::SeqCst), 0);
-        let result = credential(&manager, &account, &bound.credential).await;
+        let result = credential(&bound.credential).await;
         assert_eq!(refreshes.load(Ordering::SeqCst), usize::from(expired));
         if fail {
             assert!(matches!(
@@ -455,9 +507,7 @@ async fn expired_oauth_refreshes_once_through_manager_and_persists_without_rebin
                     "synthetic-old-access"
                 }
             );
-            let (_, again) = credential(&manager, &account, &bound.credential)
-                .await
-                .unwrap();
+            let (_, again) = credential(&bound.credential).await.unwrap();
             assert!(!again);
             assert_eq!(refreshes.load(Ordering::SeqCst), usize::from(expired));
         }

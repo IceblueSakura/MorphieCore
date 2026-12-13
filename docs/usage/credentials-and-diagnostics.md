@@ -263,9 +263,9 @@ Reports contain status, elapsed time, byte counts and whether OAuth refreshed, n
 
 Targets and authentication come from the Provider/account binder, not command-line endpoint or credential-locator overrides. Use `chatgpt` for SIWC and `openai` for Platform API keys.
 
-OAuth pins the selected identity, refreshes locally expired access once or completes a pending renewal, and persists through the existing manager. There is no login, permission escalation, refresh after HTTP 401, account replacement or inference replay. Failed/interrupted refresh may require recovery with `morphiecore-auth`. Gateway inference still never refreshes credentials.
+OAuth pins the selected identity. The manager rechecks it and renewal eligibility under the account lock before refreshing locally expired access or resuming a pending verification after a transient failure. Manual-only verification still requires `morphiecore-auth refresh`. There is no login, permission escalation, refresh after HTTP 401, account replacement or inference replay. Gateway inference still never refreshes credentials.
 
-To add a Provider for manual diagnostics, edit `src/provider/providers.json` with its trusted origin, authentication, confirmed operation paths and override suffixes, then rebuild. Declare and provision its named account separately. No gateway model binding is required for a probe. There is **no runtime Provider file or hot reload**.
+To add a Provider for manual diagnostics, update the [shared Provider metadata](../architecture/index.md#shared-provider-metadata) and rebuild. Declare and provision its named account separately. No gateway model binding is required for a probe. There is **no runtime Provider file or hot reload**.
 
 The HTTP response ceiling is 4 MiB; JSON keeps shared structural limits, and SIWC limits events to 1 MiB each/10,000 total. Responses are buffered; oversized responses fail rather than print a truncated result. Echoed authentication material is rejected before output. Like the gateway and auth CLI, upstream HTTP follows system/environment proxy settings by default; an explicit proxy overrides them without direct fallback. Ctrl-C cancels local work; socket release does not prove remote computation stopped.
 

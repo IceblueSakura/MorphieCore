@@ -44,7 +44,6 @@ Resume at the first unblocked row, in order. Check the current code and [issue r
 
 | ID | Remaining work | Exit evidence or decision gate |
 |---|---|---|
-| C01 | Diagnostic OAuth maintenance (`src/bin/upstream`) | Use the pinned binding under lock. No profile scan, redundant exchange, replacement-account mutation or automatic retry of manual-only verification. Test synthetic drivers, not real accounts. |
 | C02 | Generation failure handoff (`generation/intake.rs`, `body.rs`) | After publication, a classified error and a stalled reader release the upstream and permit within the [failure bound](../architecture/runtime-and-routing.md#semantic-stream-normalization). No replay or false success. |
 | C03 | Files metadata (`tasks/files.rs`) | Intersect deployment and task response limits on create, reconciliation and delete. Preserve uncertain-delete semantics. Treat outbound multipart limits as a separate contract question. |
 | C04 | Decision diagnostics (`diagnostics.rs`) | Both HTTP families and embedded evaluations identify Decision; retain distinct client error formats. |
