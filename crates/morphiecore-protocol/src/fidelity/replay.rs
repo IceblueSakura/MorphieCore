@@ -209,12 +209,8 @@ impl FidelityRecords {
         request: &GenerationRequest,
         target: Option<&ReplayOrigin>,
     ) -> Result<(), CodecError> {
-        let owners: BTreeMap<_, _> = request
-            .items()
-            .iter()
-            .map(|(id, item)| (*id, item))
-            .collect();
-        let parts = message_parts(request.items());
+        let owners = LazyCell::new(|| item_owners(request.items()));
+        let parts = LazyCell::new(|| message_parts(request.items()));
         for (owner, binding) in &self.item_replay {
             if target.is_none() || binding.origin.as_ref() != target {
                 continue;
@@ -297,8 +293,8 @@ impl FidelityRecords {
     }
     /// Sealing cannot silently erase a recorded attachment or its owner.
     pub fn check_attachment_bindings(&self, items: &[(ItemId, Item)]) -> Result<(), CodecError> {
-        let owners: BTreeMap<_, _> = items.iter().map(|(id, item)| (*id, item)).collect();
-        let parts = message_parts(items);
+        let owners = LazyCell::new(|| item_owners(items));
+        let parts = LazyCell::new(|| message_parts(items));
         for (owner, binding) in &self.item_replay {
             if binding.kind == ReplayOwnerKind::Call
                 && !owners.get(owner).is_some_and(|item| {

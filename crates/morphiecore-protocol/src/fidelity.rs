@@ -16,7 +16,7 @@ use crate::{
 pub use replay::REASONING_FINGERPRINT_BYTES;
 pub use report_values::check_budget as check_report_budget;
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use std::{cell::LazyCell, collections::BTreeMap};
 /// Outgoing carrier identity, not an upstream-reported fact or persistent key.
 pub fn generated_item_id(owner: ItemId, prefix: &str) -> String {
     if owner.scope() == LocalScope::ROOT {
@@ -274,32 +274,20 @@ impl FidelityRecords {
         Ok(())
     }
     pub fn retain_owners(&mut self, items: &[(ItemId, Item)]) {
-        let owners: BTreeMap<_, _> = items.iter().map(|(id, item)| (*id, item)).collect();
-        let message_parts = message_parts(items);
-        let mut parts = std::collections::BTreeSet::new();
-        for (_, item) in items {
-            let output = match item {
-                Item::Instruction(value) => {
-                    parts.extend(value.parts.iter().map(|p| p.id));
-                    None
+        let owners = LazyCell::new(|| item_owners(items));
+        let message_parts = LazyCell::new(|| message_parts(items));
+        if !self.audio.is_empty() {
+            let mut parts = std::collections::BTreeSet::new();
+            for (_, item) in items {
+                parts.extend(item.part_ids());
+                if let Item::ProviderTool(tool) = item
+                    && let Some(ToolOutput::Parts(values)) = &tool.output
+                {
+                    parts.extend(values.iter().map(|p| p.id));
                 }
-                Item::Message(value) => {
-                    parts.extend(value.parts.iter().map(|p| p.id));
-                    None
-                }
-                Item::Reasoning(value) => {
-                    parts.extend(value.parts.iter().map(|(id, _)| *id));
-                    None
-                }
-                Item::ToolResult(value) | Item::CustomResult(value) => Some(&value.output),
-                Item::ProviderTool(value) => value.output.as_ref(),
-                _ => None,
-            };
-            if let Some(ToolOutput::Parts(values)) = output {
-                parts.extend(values.iter().map(|p| p.id));
             }
+            self.audio.retain(|owner, _| parts.contains(owner));
         }
-        self.audio.retain(|owner, _| parts.contains(owner));
         self.response_item_ids
             .retain(|id, _| owners.contains_key(id));
         self.reported_creators
@@ -313,6 +301,9 @@ impl FidelityRecords {
         self.part_replay
             .retain(|key, _| message_parts.contains_key(key));
     }
+}
+fn item_owners(items: &[(ItemId, Item)]) -> BTreeMap<ItemId, &Item> {
+    items.iter().map(|(id, item)| (*id, item)).collect()
 }
 fn message_parts(
     items: &[(ItemId, Item)],

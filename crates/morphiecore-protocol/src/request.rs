@@ -66,23 +66,28 @@ impl GenerationRequestEnvelope {
         ) -> Result<bool, CodecError>,
     ) -> Result<Option<GenerationRequestEnvelope>, CodecError> {
         use crate::semantic::task::generation::{Item, ItemLifecycle, MessageRole, ReplayFormat};
+        use std::collections::BTreeSet;
         let fidelity = &self.task.fidelity;
+        let items = self.task.semantic.items();
         fidelity.check_target_replay(&self.task.semantic, target)?;
         if responses_reasoning_target.is_some() && responses_reasoning_target != target {
             fidelity.check_target_replay(&self.task.semantic, responses_reasoning_target)?;
         }
         // Compaction replaces context; losing a foreign value is not a safe projection.
-        for (id, item) in self.task.semantic.items() {
+        for (id, item) in items {
             if let Item::Compaction(value) = item
                 && !fidelity.compaction_matches(*id, value, target)
             {
                 return Err(CodecError::Unsupported(CarrierReason::Replay));
             }
         }
-        let mut omitted = Vec::new();
+        // Scoped IDs are unique. Affected reasoning is omitted; affected calls
+        // and messages lose only their foreign attachments, not their content.
+        let mut affected = BTreeSet::new();
+        let mut partial = false;
         // Select backwards so shape checks see the next retained owner.
         let mut following = None;
-        for (id, item) in self.task.semantic.items().iter().rev() {
+        for (id, item) in items.iter().rev() {
             if let Item::Reasoning(reasoning) = item {
                 let origin = match reasoning.replay.as_ref().map(|value| value.format()) {
                     Some(ReplayFormat::ResponsesEncrypted) => responses_reasoning_target.or(target),
@@ -91,15 +96,19 @@ impl GenerationRequestEnvelope {
                 let foreign = reasoning.replay.is_some()
                     && (origin.is_none() || fidelity.replay_origin(*id) != origin);
                 if foreign || uncarried(reasoning, following)? {
-                    omitted.push(*id);
+                    affected.insert(*id);
+                    partial |= reasoning
+                        .replay
+                        .as_ref()
+                        .is_some_and(|v| v.replay_token().is_none());
                     continue;
                 }
             }
             following = Some(item);
         }
-        let mut foreign_parts = Vec::new();
-        let mut foreign_calls = Vec::new();
-        for (id, item) in self.task.semantic.items() {
+        let omitted = affected.len();
+        let mut foreign_parts = BTreeSet::new();
+        for (id, item) in items {
             match item {
                 Item::Message(message) => {
                     for part in &message.parts {
@@ -113,7 +122,8 @@ impl GenerationRequestEnvelope {
                                 {
                                     return Err(CodecError::Unsupported(CarrierReason::Replay));
                                 }
-                                foreign_parts.push((*id, part.id));
+                                affected.insert(*id);
+                                foreign_parts.insert((*id, part.id));
                             }
                         }
                     }
@@ -127,26 +137,19 @@ impl GenerationRequestEnvelope {
                             {
                                 return Err(CodecError::Unsupported(CarrierReason::Replay));
                             }
-                            foreign_calls.push(*id);
+                            affected.insert(*id);
                         }
                     }
                 }
                 _ => {}
             }
         }
-        if omitted.is_empty() && foreign_parts.is_empty() && foreign_calls.is_empty() {
+        if affected.is_empty() {
             return Ok(None);
         }
-        if !omitted.is_empty()
-            && self.task.semantic.reasoning().read_history.as_ref() == Some(&true)
+        if partial
+            || omitted != 0 && self.task.semantic.reasoning().read_history.as_ref() == Some(&true)
         {
-            return Err(CodecError::Unsupported(CarrierReason::Reasoning));
-        }
-        if self.task.semantic.items().iter().any(|(id, item)| {
-            omitted.contains(id)
-                && matches!(item, Item::Reasoning(r)
-                    if r.replay.as_ref().is_some_and(|v| v.replay_token().is_none()))
-        }) {
             return Err(CodecError::Unsupported(CarrierReason::Reasoning));
         }
         let mut copy = self.clone();
@@ -158,19 +161,10 @@ impl GenerationRequestEnvelope {
             Item::Message(message) => message.role == MessageRole::Assistant,
             _ => false,
         };
-        for run in self
-            .task
-            .semantic
-            .items()
-            .chunk_by(|a, b| assistant(&a.1) && assistant(&b.1))
-        {
-            if run.iter().any(|(id, _)| {
-                omitted.contains(id)
-                    || foreign_calls.contains(id)
-                    || foreign_parts.iter().any(|(owner, _)| owner == id)
-            }) {
+        for run in items.chunk_by(|a, b| assistant(&a.1) && assistant(&b.1)) {
+            if run.iter().any(|(id, _)| affected.contains(id)) {
                 if run.iter().any(|(id, item)| {
-                    !omitted.contains(id)
+                    !affected.contains(id)
                         && matches!(item, Item::Reasoning(reasoning) if reasoning.replay.is_some())
                 }) && run.iter().any(|(id, item)| {
                     matches!(item, Item::ToolCall(_) | Item::CustomCall(_))
@@ -185,33 +179,34 @@ impl GenerationRequestEnvelope {
                 }
             }
         }
-        if !omitted.is_empty() {
-            copy.task.semantic = copy
-                .task
-                .semantic
-                .retain_items(|id, _| !omitted.contains(&id))?;
-        }
-        if !foreign_parts.is_empty() || !foreign_calls.is_empty() {
-            let mut items = copy.task.semantic.items().to_vec();
-            for (id, item) in &mut items {
-                match item {
-                    Item::Message(message) => {
-                        for part in &mut message.parts {
-                            if foreign_parts.contains(&(*id, part.id)) {
-                                part.replay = None;
-                                copy.task.fidelity.remove_part_replay(*id, part.id);
-                            }
+        let mut retained = Vec::with_capacity(items.len() - omitted);
+        for (id, item) in items {
+            if !affected.contains(id) {
+                retained.push((*id, item.clone()));
+                continue;
+            }
+            match item {
+                Item::Reasoning(_) => continue,
+                Item::Message(message) => {
+                    let mut message = message.clone();
+                    for part in &mut message.parts {
+                        if foreign_parts.contains(&(*id, part.id)) {
+                            part.replay = None;
+                            copy.task.fidelity.remove_part_replay(*id, part.id);
                         }
                     }
-                    Item::ToolCall(call) if foreign_calls.contains(id) => {
-                        call.replay = None;
-                        copy.task.fidelity.remove_replay(*id);
-                    }
-                    _ => {}
+                    retained.push((*id, Item::Message(message)));
                 }
+                Item::ToolCall(call) => {
+                    let mut call = call.clone();
+                    call.replay = None;
+                    copy.task.fidelity.remove_replay(*id);
+                    retained.push((*id, Item::ToolCall(call)));
+                }
+                _ => unreachable!("only reasoning and replay attachment owners are affected"),
             }
-            copy.task.semantic = copy.task.semantic.with_items(items)?;
         }
+        copy.task.semantic = copy.task.semantic.with_items(retained)?;
         copy.task.fidelity.retain_owners(copy.task.semantic.items());
         Ok(Some(copy))
     }

@@ -285,6 +285,83 @@ fn foreign_signed_text_drops_only_replay_and_affected_call_aliases() {
 }
 
 #[test]
+fn mixed_replay_transfer_prunes_only_the_affected_assistant_run() {
+    let (source, _) = source();
+    let mut items = source.semantic.items().to_vec();
+    let thought = items[0].0;
+    let (owner, Item::ToolCall(call)) = &items[2] else {
+        panic!("signed call")
+    };
+    let owner = *owner;
+    let other = ItemId::scoped(LocalScope::new(3), owner.get());
+    let mut independent = call.clone();
+    independent.call_id = Text::new("next", "call", 64).unwrap();
+    independent.replay = None;
+    items.push((
+        ItemId::new(10),
+        Item::ToolResult(ToolResult {
+            call_id: Some(call.call_id.clone()),
+            name: None,
+            output: ToolOutput::Text("done".into()),
+            is_error: None,
+            execution: None,
+            status: None,
+            context: Default::default(),
+            cache: None,
+        }),
+    ));
+    items.push((other, Item::ToolCall(independent)));
+    let mut fidelity = source.fidelity;
+    fidelity.record_response_item_id(owner, "fc_first").unwrap();
+    fidelity.record_response_item_id(other, "fc_next").unwrap();
+    let request = crate::protocol::GenerationRequestEnvelope::from_generation(
+        crate::protocol::DecodedRequest {
+            evidence: Default::default(),
+            semantic: GenerationRequest::new(items, Default::default()).unwrap(),
+            fidelity,
+        },
+        "public",
+    )
+    .unwrap();
+    let foreign = ReplayTarget::new("other", "other").unwrap().origin();
+    let transfer = |r: &crate::protocol::GenerationRequestEnvelope| {
+        r.without_uncarried_reasoning(Some(&foreign), None, |_, _| Ok(false))
+    };
+    let projected = transfer(&request).unwrap().unwrap().task;
+    let kept = projected.semantic.items();
+    assert_eq!(kept.len(), 4);
+    assert_eq!(kept[0], request.task.semantic.items()[1]);
+    assert!(
+        matches!(&kept[1], (id, Item::ToolCall(c)) if *id == owner && c.call_id.as_str() == "c" && c.replay.is_none())
+    );
+    assert_eq!(&kept[2..], &request.task.semantic.items()[3..]);
+    assert_eq!(projected.fidelity.replay_origin(thought), None);
+    assert_eq!(projected.fidelity.replay_origin(owner), None);
+    assert_eq!(projected.fidelity.response_item_id(owner), None);
+    assert_eq!(projected.fidelity.response_item_id(other), Some("fc_next"));
+    assert_eq!(
+        request.task.fidelity.response_item_id(owner),
+        Some("fc_first")
+    );
+
+    // The same alias cannot be pruned if retained signed reasoning depends on it.
+    let mut mixed = request;
+    let Item::Reasoning(reasoning) = &mixed.task.semantic.items()[0].1 else {
+        panic!()
+    };
+    mixed.task.fidelity.remove_replay(thought);
+    mixed
+        .task
+        .fidelity
+        .record_replay(thought, reasoning, Some(foreign.clone()))
+        .unwrap();
+    assert!(matches!(
+        transfer(&mixed),
+        Err(CodecError::Unsupported(CarrierReason::Replay))
+    ));
+}
+
+#[test]
 fn native_history_edits_only_foreign_carriers_and_prunes_stale_aliases() {
     let (source, _) = source();
     let request = GenerationRequest::new(

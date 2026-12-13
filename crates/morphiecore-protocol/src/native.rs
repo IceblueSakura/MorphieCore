@@ -64,7 +64,7 @@ pub fn native_reasoning_history<'a>(
 > {
     request.validate()?;
     fidelity.require_native_replay(request, &target.origin())?;
-    let mut omitted = Vec::new();
+    let mut omitted = std::collections::BTreeSet::new();
     for (id, item) in request.items() {
         if let Item::Reasoning(reasoning) = item
             && let Some(value) = &reasoning.replay
@@ -73,7 +73,7 @@ pub fn native_reasoning_history<'a>(
             if value.replay_token().is_none() {
                 return Err(CodecError::Unsupported(CarrierReason::Reasoning));
             }
-            omitted.push(*id);
+            omitted.insert(*id);
         }
     }
     // Deletion validates envelopes before attachment checks, including empty anchors.
