@@ -222,9 +222,6 @@ async fn recovery_clock_stops_at_content_not_headers_or_lifecycle_and_keeps_heal
                     result = &mut producer => panic!("handoff required: {:?}", result.err()),
                     chunk = rx.recv() => chunk.unwrap(),
                 };
-                let Message::Chunk(chunk) = chunk else {
-                    panic!("expected JSON")
-                };
                 assert!(!String::from_utf8_lossy(&chunk.bytes).contains("discarded-id"));
                 chunk.ack.send(()).unwrap();
                 result = Some(producer.await);
@@ -297,9 +294,6 @@ async fn recovery_clock_stops_at_content_not_headers_or_lifecycle_and_keeps_heal
                     let chunk = tokio::select! {
                         result = &mut producer => panic!("handoff required: {:?}", result.err()),
                         chunk = rx.recv() => chunk.unwrap(),
-                    };
-                    let Message::Chunk(chunk) = chunk else {
-                        panic!("expected final JSON")
                     };
                     let value: Value = serde_json::from_slice(&chunk.bytes).unwrap();
                     if mode == "content" {

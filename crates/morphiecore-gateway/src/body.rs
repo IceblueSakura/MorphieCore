@@ -15,7 +15,7 @@ use futures_util::Stream;
 use std::{
     pin::Pin,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll},
@@ -45,10 +45,6 @@ pub(super) enum ResponseType {
     Audio,
     Mp4,
 }
-pub(super) enum Message {
-    Chunk(Chunk),
-    Error(ApiError),
-}
 #[derive(Default)]
 pub(super) struct FailureState {
     /// The first failure time survives later classification and error-body cleanup.
@@ -76,8 +72,8 @@ struct Handoff {
 }
 #[derive(Default)]
 pub(super) struct Status {
-    error: Mutex<Option<ApiError>>,
-    complete: AtomicBool,
+    /// Written before the sole sender closes. Closure without a result is an abort.
+    result: OnceLock<Result<(), ApiError>>,
     handoff: Mutex<Handoff>,
     pub(super) published: AtomicBool,
     /// Explicit wait attribution; the last trace stage is not a wait state.
@@ -208,7 +204,7 @@ impl Status {
 struct Output {
     report: crate::execution::report::Report,
     first: Option<Chunk>,
-    rx: mpsc::Receiver<Message>,
+    rx: mpsc::Receiver<Chunk>,
     status: Arc<Status>,
     abort: AbortHandle,
     ended: bool,
@@ -227,19 +223,19 @@ impl Stream for Output {
         if self.ended {
             return Poll::Ready(None);
         }
-        if self.status.error.lock().expect("delivery status").is_some() {
+        if matches!(self.status.result.get(), Some(Err(_))) {
             self.ended = true;
             return Poll::Ready(self.failed());
         }
         loop {
             let item = if let Some(first) = self.first.take() {
-                Poll::Ready(Some(Message::Chunk(first)))
+                Poll::Ready(Some(first))
             } else {
                 self.rx.poll_recv(cx)
             };
             return match item {
                 Poll::Pending => Poll::Pending,
-                Poll::Ready(Some(Message::Chunk(chunk))) => {
+                Poll::Ready(Some(chunk)) => {
                     let mut handoff = self.status.handoff.lock().expect("body handoff");
                     let revoked = chunk.end == FrameEnd::Success
                         && matches!(handoff.final_frame, FinalHandoff::Revoked);
@@ -264,17 +260,13 @@ impl Stream for Output {
                     self.ended = true;
                     Poll::Ready(Some(Err(std::io::Error::other("delivery cancelled"))))
                 }
-                Poll::Ready(Some(Message::Error(_))) => {
-                    self.ended = true;
-                    Poll::Ready(self.failed())
-                }
                 Poll::Ready(None) => {
                     self.ended = true;
-                    if self.status.complete.load(Ordering::Acquire) {
-                        Poll::Ready(None)
-                    } else {
-                        Poll::Ready(Some(Err(std::io::Error::other("unfinished delivery"))))
-                    }
+                    Poll::Ready(match self.status.result.get() {
+                        Some(Ok(())) => None,
+                        Some(Err(_)) => self.failed(),
+                        None => Some(Err(std::io::Error::other("unfinished delivery"))),
+                    })
                 }
             };
         }
@@ -294,7 +286,7 @@ impl Drop for Output {
     }
 }
 pub(super) struct Lane<'a> {
-    pub(super) tx: &'a mpsc::Sender<Message>,
+    pub(super) tx: &'a mpsc::Sender<Chunk>,
     pub(super) state: &'a Status,
 }
 pub(super) async fn send_frames(
@@ -391,12 +383,12 @@ async fn send_chunk(
     }
 
     lane.tx
-        .send(Message::Chunk(Chunk {
+        .send(Chunk {
             bytes,
             ack,
             end,
             audio_content_type,
-        }))
+        })
         .await
         .map_err(|_| {
             trace.report.failure(
@@ -511,7 +503,6 @@ pub(super) async fn respond_producer(
             Ok(()) => {
                 trace.stage(Stage::Complete);
                 trace.outcome(Outcome::Complete);
-                worker_state.complete.store(true, Ordering::Release);
             }
             Err(error) => {
                 trace
@@ -522,28 +513,17 @@ pub(super) async fn respond_producer(
                     crate::error::ErrorKind::Shutdown => Outcome::Shutdown,
                     _ => Outcome::Error,
                 });
-                *worker_state.error.lock().expect("delivery status") = Some(error);
-                let _ = tx.try_send(Message::Error(error));
             }
         }
+        worker_state.result.set(result).expect("one producer result");
+        drop(tx);
     }.in_current_span().with_current_subscriber());
     let abort = worker.abort_handle();
-    let first = match rx.recv().await {
-        Some(Message::Chunk(chunk)) => {
-            if let Some(error) = *state.error.lock().expect("delivery status") {
-                return Err(error);
-            }
-            chunk
-        }
-        Some(Message::Error(error)) => return Err(error),
-        _ => {
-            return Err(state
-                .error
-                .lock()
-                .expect("delivery status")
-                .unwrap_or_else(ApiError::upstream));
-        }
-    };
+    let first = rx.recv().await;
+    if let Some(Err(error)) = state.result.get() {
+        return Err(*error);
+    }
+    let first = first.ok_or_else(ApiError::upstream)?;
     let content_type = match response_type {
         ResponseType::Audio => first.audio_content_type.ok_or_else(ApiError::upstream)?,
         ResponseType::Json | ResponseType::AcceptedJson => "application/json",

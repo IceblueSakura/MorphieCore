@@ -121,9 +121,7 @@ async fn cancellation_before_final_queue_allows_only_error_termination() {
             .unwrap();
         }
     });
-    let Message::Chunk(first) = rx.recv().await.unwrap() else {
-        panic!()
-    };
+    let first = rx.recv().await.unwrap();
     let mut output = Output {
         report: Default::default(),
         first: Some(first),
@@ -153,9 +151,7 @@ async fn revoking_the_queued_final_frame_prevents_ack_even_with_a_live_sender() 
         let mut trace = Trace::generation_trace(None);
         send_final_frame(&lane, Bytes::from_static(b"success"), &mut trace).await
     });
-    let Message::Chunk(first) = rx.recv().await.unwrap() else {
-        panic!("expected a queued success frame");
-    };
+    let first = rx.recv().await.unwrap();
     let mut output = Output {
         report: Default::default(),
         first: Some(first),
@@ -172,6 +168,28 @@ async fn revoking_the_queued_final_frame_prevents_ack_even_with_a_live_sender() 
         status.handoff.lock().unwrap().final_frame,
         FinalHandoff::Revoked
     ));
+}
+
+#[tokio::test]
+async fn sender_loss_without_a_producer_result_is_not_clean_eof() {
+    let (tx, rx) = mpsc::channel(1);
+    let worker = tokio::spawn(async move {
+        let _sender = tx;
+        std::future::pending::<()>().await;
+    });
+    let mut output = Output {
+        report: Default::default(),
+        first: None,
+        rx,
+        status: Arc::default(),
+        abort: worker.abort_handle(),
+        ended: false,
+    };
+    assert!(futures_util::poll!(output.next()).is_pending());
+    worker.abort();
+    assert!(bounded(output.next()).await.unwrap().is_err());
+    assert!(output.next().await.is_none());
+    assert!(worker.await.unwrap_err().is_cancelled());
 }
 
 #[tokio::test]
@@ -207,7 +225,7 @@ async fn expiry_frames_the_accepted_prefix_without_waiting_for_producer_ack_poll
     status.expire(ApiError::timeout());
     let (abandoned, seen) = chunk(b"abandoned", FrameEnd::None);
     drop(seen);
-    tx.send(Message::Chunk(abandoned)).await.unwrap();
+    tx.send(abandoned).await.unwrap();
     assert_eq!(
         status.failure_prefix().unwrap(),
         StreamPrefix {
@@ -216,11 +234,12 @@ async fn expiry_frames_the_accepted_prefix_without_waiting_for_producer_ack_poll
         }
     );
     let (failure, seen) = chunk(b"failure", FrameEnd::Error);
-    tx.send(Message::Chunk(failure)).await.unwrap();
+    tx.send(failure).await.unwrap();
     assert_eq!(output.next().await.unwrap().unwrap(), "failure");
     drop(seen);
     assert!(status.failure_prefix().is_none());
-    tx.send(Message::Error(ApiError::timeout())).await.unwrap();
+    status.result.set(Err(ApiError::timeout())).unwrap();
+    drop(tx);
     assert!(output.next().await.is_none());
     drop(output);
     assert!(worker.await.unwrap_err().is_cancelled());
@@ -1673,7 +1692,7 @@ async fn attempt_wait_attribution_and_hold_deadline_are_explicit() {
         if !downstream {
             // Acknowledgement is not a permanent Delivery stage: after every
             // handed-off frame, awaiting the next upstream chunk is upstream I/O.
-            while let Ok(Message::Chunk(chunk)) = rx.try_recv() {
+            while let Ok(chunk) = rx.try_recv() {
                 chunk.ack.send(()).unwrap();
                 assert!(futures_util::poll!(&mut work).is_pending());
             }
@@ -1727,9 +1746,7 @@ async fn attempt_wait_attribution_and_hold_deadline_are_explicit() {
         // Cross the timer wheel's millisecond boundary as well as the deadline.
         tokio::time::advance(Duration::from_millis(20_001)).await;
         assert!(futures_util::poll!(&mut work).is_pending());
-        let Message::Chunk(chunk) = rx.try_recv().unwrap() else {
-            panic!("held lifecycle frame");
-        };
+        let chunk = rx.try_recv().unwrap();
         assert!(!String::from_utf8_lossy(&chunk.bytes).contains("[DONE]"));
         assert!(state.published.load(Ordering::Acquire));
         assert!(!state.waiting_upstream.load(Ordering::Acquire));
