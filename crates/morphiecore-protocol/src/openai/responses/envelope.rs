@@ -140,28 +140,7 @@ pub fn encode_request(
     context: &RequestContext,
 ) -> Result<Value, CodecError> {
     context.validate()?;
-    if target.profile != GenerationApi::Responses {
-        return Err(CodecError::ProfileMismatch);
-    }
-    if target.adaptation.rules.hooks.bailian_requests {
-        crate::openai::dialect::bailian::check_semantic(
-            target.semantic(),
-            GenerationApi::Responses,
-            &context.model,
-            &target.adaptation.rules,
-        )?;
-        crate::openai::dialect::bailian::check_native_effort(
-            target.semantic().settings(),
-            &context.model,
-            GenerationApi::Responses,
-        )?;
-        crate::openai::dialect::bailian::check_context(
-            &context.execution,
-            &context.service_policy,
-            GenerationApi::Responses,
-        )?;
-    }
-    let mut v = crate::openai::responses::encode_generation(target)?;
+    let mut v = super::request::encode_generation_in(target, Some(context))?;
     let o = v.as_object_mut().expect("object");
     crate::openai::context::write_execution_hints(&context.execution, o)?;
     super::super::service::write_policy(o, &context.service_policy, GenerationApi::Responses)?;

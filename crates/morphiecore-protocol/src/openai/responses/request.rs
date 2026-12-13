@@ -4,6 +4,7 @@ use crate::{
     openai::{
         CodecError, DecodedRequest, GenerationApi, RequestRepresentation,
         content::intake::Items,
+        dialect::bailian,
         lowering::carriers::{check_item_carriers, check_message_carriers},
         settings,
         shape::*,
@@ -111,8 +112,26 @@ pub fn validate_program_history(request: &GenerationRequest) -> Result<(), Codec
     Ok(())
 }
 pub fn encode_generation(target: &RequestRepresentation<'_>) -> Result<Value, CodecError> {
+    encode_generation_in(target, None)
+}
+
+pub(super) fn encode_generation_in(
+    target: &RequestRepresentation<'_>,
+    context: Option<&super::envelope::RequestContext>,
+) -> Result<Value, CodecError> {
     if target.profile != GenerationApi::Responses {
         return Err(CodecError::ProfileMismatch);
+    }
+    let rules = &target.adaptation.rules;
+    if rules.hooks.bailian_requests
+        && let Some(context) = context
+    {
+        bailian::check_bound_request(target, GenerationApi::Responses, &context.model)?;
+        bailian::check_context(
+            &context.execution,
+            &context.service_policy,
+            GenerationApi::Responses,
+        )?;
     }
     check_message_carriers(
         target.semantic.items(),
@@ -120,17 +139,16 @@ pub fn encode_generation(target: &RequestRepresentation<'_>) -> Result<Value, Co
         GenerationApi::Responses,
     )?;
     target.semantic.validate()?;
-    if target.adaptation.rules.hooks.bailian_requests {
-        crate::openai::dialect::bailian::check_semantic(
-            &target.semantic,
-            GenerationApi::Responses,
-            target
-                .adaptation
-                .effort_mapping
-                .map(|mapping| mapping.canonical_model)
-                .unwrap_or(""),
-            &target.adaptation.rules,
-        )?;
+    if rules.hooks.bailian_requests {
+        // A direct caller can pair a bound task with a different envelope.
+        // Both constraints still apply; identical models need only one check.
+        let model = target
+            .adaptation
+            .effort_mapping
+            .map_or("", |m| m.canonical_model);
+        if context.is_none_or(|ctx| ctx.model != model) {
+            bailian::check_semantic(target.semantic(), GenerationApi::Responses, model, rules)?;
+        }
     }
     check_item_carriers(target.semantic.items())?;
     crate::openai::content::citations::check_items(

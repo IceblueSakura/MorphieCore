@@ -230,10 +230,9 @@ impl GenerationCodec {
             request.task.semantic = request.task.semantic.with_settings(settings)?;
         }
         if self.adaptation.rules.hooks.bailian_requests {
-            openai::dialect::bailian::check(
+            openai::dialect::bailian::check_native_input(
                 &request,
                 self.protocol,
-                &request.model,
                 &self.adaptation.rules,
             )?;
         }

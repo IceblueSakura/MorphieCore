@@ -3,9 +3,10 @@
 use crate::{
     GenerationRequestEnvelope as Request,
     failure::CarrierReason,
+    lowering::capabilities::ModelRequestPolicy,
     openai::{
-        CodecError, GenerationApi, dialect::adaptation::WireRules, function_tools, reasoning,
-        shape::object,
+        CodecError, GenerationApi, RequestRepresentation, dialect::adaptation::WireRules,
+        function_tools, reasoning, shape::object,
     },
     semantic::{task::generation::*, value::Presence},
 };
@@ -18,6 +19,8 @@ use models::{rejects_logprobs, total_output_ceiling};
 
 pub(in crate::openai) const CONTROL_FIELDS: &[&str] =
     &["enable_thinking", "thinking_budget", "top_k"];
+const MAX_TOP_K: u32 = 100;
+pub(crate) const RESPONSES_MIN_OUTPUT: u64 = 16;
 const UNOWNED: &[&str] = &[
     "extra_body",
     "parameters",
@@ -189,7 +192,7 @@ pub(in crate::openai) fn read_controls(
         settings.controls.top_k = Some(
             value
                 .as_u64()
-                .filter(|v| (1..=100).contains(v))
+                .filter(|v| (1..=u64::from(MAX_TOP_K)).contains(v))
                 .ok_or(CodecError::Unsupported(CarrierReason::Unavailable))? as u32,
         );
     }
@@ -247,14 +250,16 @@ pub(in crate::openai) fn write_reasoning(
     Ok(())
 }
 
-pub(in crate::openai) fn check_native_effort(
-    settings: &GenerationSettings,
-    model: &str,
+pub(in crate::openai) fn check_bound_request(
+    target: &RequestRepresentation<'_>,
     profile: GenerationApi,
+    model: &str,
 ) -> Result<(), CodecError> {
-    if let (Some(mapping), Some(control)) =
-        (effort_mapping(model, profile), settings.effort.as_ref())
-        && (!mapping.native_levels.contains(&control.level) || control.scope != mapping.scope)
+    check_semantic(target.semantic(), profile, model, &target.adaptation.rules)?;
+    if let (Some(mapping), Some(control)) = (
+        effort_mapping(model, profile),
+        target.semantic().settings().effort.as_ref(),
+    ) && (!mapping.native_levels.contains(&control.level) || control.scope != mapping.scope)
     {
         return Err(CodecError::Unsupported(CarrierReason::Unavailable));
     }
@@ -272,13 +277,12 @@ pub fn responses_reasoning_carrier(reasoning: &ReasoningItem, rules: &WireRules)
         .all(|(_, part)| matches!(part, ReasoningContent::Summary(_)))
 }
 
-pub(in crate::openai) fn check(
+pub(in crate::openai) fn check_native_input(
     request: &Request,
     profile: GenerationApi,
-    model: &str,
     rules: &WireRules,
 ) -> Result<(), CodecError> {
-    check_semantic(&request.task.semantic, profile, model, rules)?;
+    check_semantic(&request.task.semantic, profile, &request.model, rules)?;
     check_context(&request.context, &request.service_policy, profile)
 }
 pub(in crate::openai) fn check_context(
@@ -295,6 +299,75 @@ pub(in crate::openai) fn check_context(
     }
     Ok(())
 }
+
+// Native validation rejects these values. Public projection applies its own
+// dispositions to the same fields before the writer sees them.
+pub(crate) fn invalid_sampling(c: &GenerationControls) -> impl Iterator<Item = Feature> {
+    [
+        (
+            Feature::Temperature,
+            c.temperature().is_some_and(|v| !(0.0..2.0).contains(&v)),
+        ),
+        (Feature::TopP, c.top_p().is_some_and(|v| v <= 0.0)),
+    ]
+    .into_iter()
+    .filter_map(|(feature, invalid)| invalid.then_some(feature))
+}
+
+pub(crate) fn invalid_integer_controls(c: &GenerationControls) -> impl Iterator<Item = Feature> {
+    [
+        (Feature::TopK, c.top_k.is_some_and(|v| v > MAX_TOP_K)),
+        (
+            Feature::Seed,
+            c.seed
+                .is_some_and(|v| !(0..=i64::from(i32::MAX)).contains(&v)),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(feature, invalid)| invalid.then_some(feature))
+}
+
+pub(crate) fn supports_function(tool: &FunctionTool) -> bool {
+    tool.output_schema.is_none() && tool.dispatch.is_inactive()
+}
+
+fn check_root_tools(request: &GenerationRequest, profile: GenerationApi) -> Result<(), CodecError> {
+    for tool in request.tools() {
+        let ToolDefinition::Function(function) = tool else {
+            return Err(CodecError::Unsupported(match profile {
+                GenerationApi::Chat => CarrierReason::Tools,
+                GenerationApi::Responses => CarrierReason::Unavailable,
+            }));
+        };
+        if function.description.is_none() || !supports_function(function) {
+            return Err(CodecError::Unsupported(CarrierReason::Unavailable));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn unsupported_chat_choice(choice: Option<&ToolChoice>) -> bool {
+    matches!(
+        choice,
+        Some(ToolChoice::Allowed { .. } | ToolChoice::Custom(_) | ToolChoice::Qualified(_))
+    )
+}
+
+pub(crate) fn check_chat_forcing(
+    request: &GenerationRequest,
+    policy: ModelRequestPolicy,
+) -> Result<(), CarrierReason> {
+    match request.tool_choice() {
+        Some(ToolChoice::Required) if policy.reject_required_tools => Err(CarrierReason::Tools),
+        Some(ToolChoice::Specific(_))
+            if request.reasoning().activation != Some(ReasoningActivation::Disabled) =>
+        {
+            Err(CarrierReason::Unavailable)
+        }
+        _ => Ok(()),
+    }
+}
+
 pub(crate) fn responses_forced_choice(request: &GenerationRequest) -> bool {
     matches!(
         request.tool_choice(),
@@ -310,7 +383,7 @@ pub(crate) fn responses_forced_choice(request: &GenerationRequest) -> bool {
 // required by the selected wire carrier. Never move history in the writer.
 pub(crate) fn supports_forced_choice(
     request: &GenerationRequest,
-    policy: crate::lowering::capabilities::ModelRequestPolicy,
+    policy: ModelRequestPolicy,
 ) -> bool {
     request.tools().len() == 1 && !policy.forced_tools_unavailable(request.reasoning())
 }
@@ -324,41 +397,27 @@ pub(in crate::openai) fn check_semantic(
     let s = semantic.settings();
     let r = &s.reasoning;
     let c = &s.controls;
-    if c.temperature().is_some_and(|v| !(0.0..2.0).contains(&v))
-        || c.top_p().is_some_and(|v| v <= 0.0)
-    {
-        return Err(CodecError::Unsupported(CarrierReason::Unavailable));
-    }
     let policy = request_policy(model, profile);
-    if sampling_values(model)
-        .incompatible(semantic)
-        .next()
-        .is_some()
+    if invalid_sampling(c).next().is_some()
+        || sampling_values(model)
+            .incompatible(semantic)
+            .next()
+            .is_some()
+        || policy.reject_reasoning_off && r.activation == Some(ReasoningActivation::Disabled)
     {
-        return Err(CodecError::Unsupported(CarrierReason::Unavailable));
-    }
-    let disabled = r.activation.as_ref() == Some(&ReasoningActivation::Disabled);
-    if policy.reject_reasoning_off && disabled {
         return Err(CodecError::Unsupported(CarrierReason::Unavailable));
     }
     if r.budget_tokens.is_some() && (rejects_budget(model) || !s.effort.is_none()) {
         return Err(CodecError::Unsupported(CarrierReason::Reasoning));
     }
-    if c.top_k.is_some_and(|n| n > 100) {
-        return Err(CodecError::Unsupported(CarrierReason::Unavailable));
-    }
-    if c.seed.is_some_and(|n| !(0..=2147483647).contains(&n))
+    if invalid_integer_controls(c).next().is_some()
         || c.top_logprobs.is_some_and(|n| n > 5)
+        || rejects_logprobs(model) && c.logprobs == Some(true)
     {
         return Err(CodecError::Unsupported(CarrierReason::Unavailable));
     }
-    if rejects_logprobs(model) && c.logprobs == Some(true) {
-        return Err(CodecError::Unsupported(CarrierReason::Unavailable));
-    }
-    if r.presence == ReasoningPresence::Null {
-        return Err(CodecError::Unsupported(CarrierReason::Reasoning));
-    }
-    if r.replay_mismatch.is_some()
+    if r.presence == ReasoningPresence::Null
+        || r.replay_mismatch.is_some()
         || !r.presentation.is_absent() && !rules.qwen4_auto_summary(r)
         || !r.context.is_absent()
         || !r.mode.is_absent() && r.mode != Presence::Value(ReasoningMode::Budgeted)
@@ -369,32 +428,14 @@ pub(in crate::openai) fn check_semantic(
         if policy.text_output_only && !matches!(s.output(), OutputConstraint::Text) {
             return Err(CodecError::Unsupported(CarrierReason::Unavailable));
         }
-        for tool in semantic.tools() {
-            let ToolDefinition::Function(tool) = tool else {
-                return Err(CodecError::Unsupported(CarrierReason::Tools));
-            };
-            if tool.description.is_none()
-                || tool.output_schema.is_some()
-                || !tool.dispatch.is_inactive()
-            {
-                return Err(CodecError::Unsupported(CarrierReason::Unavailable));
-            }
-        }
-        if matches!(
-            s.tool_choice,
-            Some(ToolChoice::Allowed { .. } | ToolChoice::Custom(_) | ToolChoice::Qualified(_))
-        ) {
+        check_root_tools(semantic, profile)?;
+        if unsupported_chat_choice(semantic.tool_choice()) {
             return Err(CodecError::Unsupported(CarrierReason::Tools));
         }
         if c.frequency_penalty().is_some() || !s.text.verbosity.is_none() {
             return Err(CodecError::Unsupported(CarrierReason::Unavailable));
         }
-        if policy.reject_required_tools && matches!(s.tool_choice, Some(ToolChoice::Required)) {
-            return Err(CodecError::Unsupported(CarrierReason::Tools));
-        }
-        if !disabled && matches!(s.tool_choice, Some(ToolChoice::Specific(_))) {
-            return Err(CodecError::Unsupported(CarrierReason::Unavailable));
-        }
+        check_chat_forcing(semantic, policy).map_err(CodecError::Unsupported)?;
     } else {
         if c.has_extended_controls()
             || c.truncation.is_some()
@@ -402,58 +443,76 @@ pub(in crate::openai) fn check_semantic(
             || r.encrypted_output()
             || r.budget_tokens.is_some()
             || !r.read_history.is_none()
+            || c.max_output_tokens
+                .is_some_and(|n| n < RESPONSES_MIN_OUTPUT)
         {
             return Err(CodecError::Unsupported(CarrierReason::Unavailable));
         }
-        if c.max_output_tokens.is_some_and(|n| n < 16) {
-            return Err(CodecError::Unsupported(CarrierReason::Unavailable));
-        }
-        let tools = semantic.tools();
-        for tool in tools {
-            let ToolDefinition::Function(t) = tool else {
-                return Err(CodecError::Unsupported(CarrierReason::Unavailable));
-            };
-            if t.description.is_none() || t.output_schema.is_some() || !t.dispatch.is_inactive() {
-                return Err(CodecError::Unsupported(CarrierReason::Unavailable));
-            }
-        }
+        check_root_tools(semantic, profile)?;
         if responses_forced_choice(semantic) && !supports_forced_choice(semantic, policy) {
             return Err(CodecError::Unsupported(CarrierReason::Unavailable));
         }
         for (_, item) in semantic.items() {
-            match item {
-                Item::ToolCall(c) if !c.context.is_direct() => {
-                    return Err(CodecError::Unsupported(CarrierReason::Unavailable));
-                }
-                Item::ToolResult(result)
-                    if !responses_tool_output(&result.output, policy.image_tool_results) =>
-                {
-                    return Err(CodecError::Unsupported(CarrierReason::Unavailable));
-                }
-                Item::Message(m) if m.phase.is_some() => {
-                    return Err(CodecError::Unsupported(CarrierReason::Unavailable));
-                }
-                Item::Reasoning(r) if !responses_reasoning_carrier(r, rules) => {
-                    return Err(CodecError::Unsupported(CarrierReason::UnknownField));
-                }
-                Item::CustomCall(_)
-                | Item::CustomResult(_)
-                | Item::ConfigurationUpdate(_)
-                | Item::Compaction(_)
-                | Item::Program(_)
-                | Item::ProgramOutput(_) => {
-                    return Err(CodecError::Unsupported(CarrierReason::Unavailable));
-                }
-                _ => {}
+            // Phase omission is a public projection, not a native default.
+            if matches!(item, Item::Message(m) if m.phase.is_some()) {
+                return Err(CodecError::Unsupported(CarrierReason::Unavailable));
+            }
+            if responses_item_rejection(item, policy, rules).is_some() {
+                return Err(CodecError::Unsupported(match item {
+                    Item::Reasoning(_) => CarrierReason::UnknownField,
+                    _ => CarrierReason::Unavailable,
+                }));
             }
         }
     }
     Ok(())
 }
 
+/// Projection checks retained history and reports all affected features.
+/// Native intake and encoding reject the first violation without projecting.
+pub(crate) fn responses_item_rejection(
+    item: &Item,
+    policy: ModelRequestPolicy,
+    rules: &WireRules,
+) -> Option<(&'static [Feature], &'static str)> {
+    Some(match item {
+        Item::ToolCall(call) if !call.context.is_direct() => (
+            &[Feature::Tools],
+            "the selected tool-call carrier cannot preserve this call context",
+        ),
+        Item::ToolResult(result)
+            if !responses_tool_output(&result.output, policy.image_tool_results) =>
+        {
+            (
+                &[Feature::Tools],
+                "the selected function-output carrier cannot preserve this tool result",
+            )
+        }
+        Item::Reasoning(reasoning) if !responses_reasoning_carrier(reasoning, rules) => (
+            &[Feature::ReasoningHistory],
+            "the selected history carrier cannot preserve the retained reasoning owner",
+        ),
+        Item::CustomCall(_) | Item::CustomResult(_) | Item::Program(_) | Item::ProgramOutput(_) => {
+            (
+                &[Feature::Tools],
+                "the selected tool grammar cannot preserve this executable owner",
+            )
+        }
+        Item::ConfigurationUpdate(_) => (
+            &[Feature::Effort, Feature::ReasoningActivation],
+            "the selected history grammar has no configuration-update carrier",
+        ),
+        Item::Compaction(_) => (
+            &[Feature::Compaction],
+            "the selected history grammar has no compaction-state carrier",
+        ),
+        _ => return None,
+    })
+}
+
 /// The Responses function-output array carries text and images, not other media.
 /// https://help.aliyun.com/en/model-studio/qwen-api-via-openai-responses
-pub(crate) fn responses_tool_output(output: &ToolOutput, image_tool_results: bool) -> bool {
+fn responses_tool_output(output: &ToolOutput, image_tool_results: bool) -> bool {
     output.is_text_only()
         || image_tool_results
             && matches!(output, ToolOutput::Parts(parts) if parts.iter().all(|part| matches!(
@@ -477,9 +536,6 @@ pub(in crate::openai) fn write_tools(
             let ToolDefinition::Function(t) = tool else {
                 return Err(CodecError::Unsupported(CarrierReason::Unavailable));
             };
-            if t.output_schema.is_some() || !t.dispatch.is_inactive() {
-                return Err(CodecError::Unsupported(CarrierReason::Unavailable));
-            }
             let mut value = json!({"type":"function","name":t.name.as_str(),"description":t.description.as_ref().ok_or(CodecError::invalid())?});
             if let Some(schema) = &t.parameters {
                 value["parameters"] = schema.root().clone();

@@ -318,32 +318,22 @@ impl<'a> Target<'a> {
                     }
                 }
                 if rules.hooks.bailian_requests {
+                    use crate::openai::dialect::bailian;
                     c.model_policy.apply(source, &mut table);
                     if api == GenerationApi::Responses
-                        && controls.max_output_tokens.is_some_and(|n| n < 16)
+                        && controls
+                            .max_output_tokens
+                            .is_some_and(|n| n < bailian::RESPONSES_MIN_OUTPUT)
                     {
                         omit(&mut table, MaxOutputTokens);
                     }
                     for feature in [Metadata, ServicePolicy, Verbosity] {
                         omit(&mut table, feature);
                     }
-                    if controls
-                        .temperature()
-                        .is_some_and(|v| !(0.0..2.0).contains(&v))
+                    for feature in bailian::invalid_sampling(controls)
+                        .chain(bailian::invalid_integer_controls(controls))
                     {
-                        omit(&mut table, Temperature);
-                    }
-                    if controls.top_p().is_some_and(|v| v <= 0.0) {
-                        omit(&mut table, TopP);
-                    }
-                    if controls.top_k.is_some_and(|v| v > 100) {
-                        omit(&mut table, TopK);
-                    }
-                    if controls
-                        .seed
-                        .is_some_and(|v| !(0..=2147483647).contains(&v))
-                    {
-                        omit(&mut table, Seed);
+                        omit(&mut table, feature);
                     }
                     if controls.logprobs == Some(true) || controls.top_logprobs.is_some() {
                         omit(&mut table, Logprobs);
@@ -770,8 +760,6 @@ impl<'a> Target<'a> {
         if contract.adaptation.rules.hooks.bailian_requests {
             use crate::openai::dialect::bailian;
             let policy = contract.model_policy;
-            let disabled =
-                settings.reasoning.activation.as_ref() == Some(&ReasoningActivation::Disabled);
             if policy.text_output_only && !matches!(source.output(), OutputConstraint::Text) {
                 table.set(
                     Feature::StructuredOutput,
@@ -800,30 +788,23 @@ impl<'a> Target<'a> {
                 );
             }
             if source.tool_declarations().any(|(_, tool)| match tool {
-                ToolDeclaration::Function(function) => {
-                    function.output_schema.is_some() || !function.dispatch.is_inactive()
-                }
+                ToolDeclaration::Function(function) => !bailian::supports_function(function),
                 _ => true,
             }) {
                 table.set(Feature::Tools, Disposition::Reject("the selected native tool grammar has no carrier for this dispatch, output-schema or namespace contract"));
             }
-            let choice = source.tool_choice();
-            if api == GenerationApi::Chat
-                && (matches!(
-                    choice,
-                    Some(
-                        ToolChoice::Allowed { .. }
-                            | ToolChoice::Custom(_)
-                            | ToolChoice::Qualified(_)
-                    )
-                ) || policy.reject_required_tools
-                    && matches!(choice, Some(ToolChoice::Required))
-                    || !disabled && matches!(choice, Some(ToolChoice::Specific(_))))
-                || api == GenerationApi::Responses
-                    && bailian::responses_forced_choice(source)
-                    && (!bailian::supports_forced_choice(source, policy)
-                        || source.available_tool_count() != Ok(1))
-            {
+            let unsupported_choice = match api {
+                GenerationApi::Chat => {
+                    bailian::unsupported_chat_choice(source.tool_choice())
+                        || bailian::check_chat_forcing(source, policy).is_err()
+                }
+                GenerationApi::Responses => {
+                    bailian::responses_forced_choice(source)
+                        && (!bailian::supports_forced_choice(source, policy)
+                            || source.available_tool_count() != Ok(1))
+                }
+            };
+            if unsupported_choice {
                 table.set(
                     Feature::ToolChoice,
                     Disposition::Reject(
@@ -833,51 +814,12 @@ impl<'a> Target<'a> {
             }
             if api == GenerationApi::Responses {
                 for (_, item) in source.items() {
-                    match item {
-                        Item::ToolCall(call) if !call.context.is_direct() => {
-                            table.set(Feature::Tools, Disposition::Reject("the selected tool-call carrier cannot preserve this call context"));
+                    if let Some((features, reason)) =
+                        bailian::responses_item_rejection(item, policy, &contract.adaptation.rules)
+                    {
+                        for &feature in features {
+                            table.set(feature, Disposition::Reject(reason));
                         }
-                        Item::ToolResult(result)
-                            if !bailian::responses_tool_output(
-                                &result.output,
-                                policy.image_tool_results,
-                            ) =>
-                        {
-                            table.set(
-                                Feature::Tools,
-                                Disposition::Reject(
-                                    "the selected function-output carrier cannot preserve this tool result",
-                                ),
-                            );
-                        }
-                        Item::Reasoning(reasoning)
-                            if !crate::openai::dialect::bailian::responses_reasoning_carrier(
-                                reasoning,
-                                &contract.adaptation.rules,
-                            ) =>
-                        {
-                            table.set(Feature::ReasoningHistory, Disposition::Reject("the selected history carrier cannot preserve the retained reasoning owner"));
-                        }
-                        Item::CustomCall(_)
-                        | Item::CustomResult(_)
-                        | Item::Program(_)
-                        | Item::ProgramOutput(_) => {
-                            table.set(Feature::Tools, Disposition::Reject("the selected tool grammar cannot preserve this executable owner"));
-                        }
-                        Item::ConfigurationUpdate(_) => {
-                            for feature in [Feature::Effort, Feature::ReasoningActivation] {
-                                table.set(feature, Disposition::Reject("the selected history grammar has no configuration-update carrier"));
-                            }
-                        }
-                        Item::Compaction(_) => {
-                            table.set(
-                                Feature::Compaction,
-                                Disposition::Reject(
-                                    "the selected history grammar has no compaction-state carrier",
-                                ),
-                            );
-                        }
-                        _ => {}
                     }
                 }
             }

@@ -5,6 +5,7 @@ use crate::{
     openai::{
         CodecError, DecodedRequest, GenerationApi, RequestRepresentation,
         content::intake::Items,
+        dialect::bailian,
         function_tools,
         lowering::carriers::{check_item_carriers, check_message_carriers},
         settings::{controls, write_control_values},
@@ -244,6 +245,22 @@ fn write_response_format(f: &OutputConstraint) -> Result<Value, CodecError> {
     })
 }
 pub fn encode_generation(target: &RequestRepresentation<'_>) -> Result<Value, CodecError> {
+    encode_generation_in(target, None)
+}
+
+pub(super) fn encode_generation_in(
+    target: &RequestRepresentation<'_>,
+    context: Option<&super::envelope::RequestContext>,
+) -> Result<Value, CodecError> {
+    let rules = &target.adaptation.rules;
+    if rules.hooks.bailian_requests
+        && let Some(context) = context
+    {
+        bailian::check_bound_request(target, GenerationApi::Chat, &context.model)?;
+        if !context.metadata.is_absent() || context.service_policy.is_some() {
+            return Err(CodecError::Unsupported(CarrierReason::Unavailable));
+        }
+    }
     if target.profile != GenerationApi::Chat {
         return Err(CodecError::ProfileMismatch);
     }
@@ -275,13 +292,9 @@ pub fn encode_generation(target: &RequestRepresentation<'_>) -> Result<Value, Co
     {
         return Err(CodecError::Unsupported(CarrierReason::Tools));
     }
-    if target.adaptation.rules.hooks.bailian_requests {
-        crate::openai::dialect::bailian::check_semantic(
-            &target.semantic,
-            GenerationApi::Chat,
-            "",
-            &target.adaptation.rules,
-        )?;
+    // Standalone Chat has no model. A bound check already covers this grammar.
+    if rules.hooks.bailian_requests && context.is_none() {
+        bailian::check_semantic(target.semantic(), GenerationApi::Chat, "", rules)?;
     }
     let mut messages = encode_items_with(
         target.semantic.items(),

@@ -958,6 +958,51 @@ fn responses_serial_auto_tools_keep_the_native_control_and_source() {
 }
 
 #[test]
+fn responses_writer_checks_both_bound_and_envelope_model_restrictions() {
+    use morphiecore::protocol::openai::{lowering::lower_request, responses};
+    let api = GenerationApi::Responses;
+    let input = client(api)
+        .decode_client_request(response_request().to_string().as_bytes())
+        .unwrap();
+    let encode = |target: &morphiecore::protocol::openai::RequestRepresentation<'_>,
+                  model: &str| {
+        responses::envelope::encode_request(
+            target,
+            &responses::envelope::RequestContext {
+                model: model.into(),
+                delivery: Default::default(),
+                execution: Default::default(),
+                service_policy: None,
+            },
+        )
+    };
+    for bound in ["qwen3.8-flash", "qwen3.8-max"] {
+        let mut caps = TargetContract::full();
+        caps.adaptation = native(api).adaptation;
+        caps.adaptation.effort_mapping =
+            morphiecore::protocol::openai::dialect::bailian::effort_mapping(bound, api);
+        let mut target =
+            lower_request(&input.task.semantic, &input.task.fidelity, api, caps).unwrap();
+        encode(&target, "qwen3.8-flash").expect("automatic selection works on either model");
+        // A library caller can change the task after projection. Flash cannot
+        // force a choice with default thinking, even if the other model can.
+        let mut settings = target.semantic.settings().clone();
+        settings.tool_choice = Some(ToolChoice::Required);
+        target.semantic =
+            std::borrow::Cow::Owned(target.semantic().clone().with_settings(settings).unwrap());
+        let allowed = bound == "qwen3.8-max";
+        assert_eq!(responses::encode_generation(&target).is_ok(), allowed);
+        assert_eq!(encode(&target, "qwen3.8-max").is_ok(), allowed);
+        assert!(matches!(
+            encode(&target, "qwen3.8-flash"),
+            Err(CodecError::Unsupported(
+                morphiecore::protocol::failure::CarrierReason::Unavailable
+            ))
+        ));
+    }
+}
+
+#[test]
 fn responses_thinking_profiles_reject_unenforced_forced_selection() {
     use morphiecore::protocol::conversion::generation::RepresentationError;
     for choice in [

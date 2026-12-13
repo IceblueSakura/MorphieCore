@@ -187,23 +187,7 @@ pub fn encode_request(
     {
         return Err(CodecError::Unsupported(CarrierReason::Unavailable));
     }
-    if target.adaptation.rules.hooks.bailian_requests {
-        crate::openai::dialect::bailian::check_semantic(
-            target.semantic(),
-            crate::openai::GenerationApi::Chat,
-            &context.model,
-            &target.adaptation.rules,
-        )?;
-        crate::openai::dialect::bailian::check_native_effort(
-            target.semantic().settings(),
-            &context.model,
-            crate::openai::GenerationApi::Chat,
-        )?;
-        if !context.metadata.is_absent() || !context.service_policy.is_none() {
-            return Err(CodecError::Unsupported(CarrierReason::Unavailable));
-        }
-    }
-    let mut v = chat::encode_generation(target)?;
+    let mut v = chat::request::encode_generation_in(target, Some(context))?;
     let o = v.as_object_mut().expect("object");
     o.insert("model".into(), json!(context.model));
     put_presence(o, "n", &context.n, |v| json!(v));
