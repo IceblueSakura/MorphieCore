@@ -1,5 +1,5 @@
 //! Validated Generation request construction and owned history transforms.
-use crate::task::generation::*;
+use crate::task::generation::{history::envelope::MessageEnvelopes, *};
 use crate::value::{Presence, Text};
 mod client_managed;
 pub use client_managed::ClientManaged;
@@ -19,7 +19,7 @@ pub struct GenerationRequest {
     resources: ResourceTable,
     cached_context: Option<CachedContextReference>,
     settings: std::sync::Arc<GenerationSettings>,
-    envelopes: crate::task::generation::history::envelope::MessageEnvelopes,
+    envelopes: MessageEnvelopes,
 }
 impl GenerationRequest {
     /// All retained declarations, not the current callable set. Namespace
@@ -92,8 +92,7 @@ impl GenerationRequest {
         resources: ResourceTable,
         groups: Vec<MessageEnvelope>,
     ) -> Result<Self, GenerationError> {
-        let envelopes =
-            crate::task::generation::history::envelope::MessageEnvelopes::new(&items, groups)?;
+        let envelopes = MessageEnvelopes::new(&items, groups)?;
         let r = Self {
             items,
             resources,
@@ -171,8 +170,7 @@ impl GenerationRequest {
         mut self,
         groups: Vec<MessageEnvelope>,
     ) -> Result<Self, GenerationError> {
-        let envelopes =
-            crate::task::generation::history::envelope::MessageEnvelopes::new(&self.items, groups)?;
+        let envelopes = MessageEnvelopes::new(&self.items, groups)?;
         context_transform::check_protected_edits(
             &self.items,
             self.message_envelopes(),
@@ -256,12 +254,32 @@ impl GenerationRequest {
         self.settings = std::sync::Arc::new(settings);
         self.with_items(items)
     }
-    pub fn with_items(mut self, items: Vec<(ItemId, Item)>) -> Result<Self, GenerationError> {
+    pub fn with_items(self, items: Vec<(ItemId, Item)>) -> Result<Self, GenerationError> {
         if items.len() > MAX_ITEMS {
             return Err(GenerationError::Limit);
         }
-        let source_envelopes = std::mem::take(&mut self.envelopes);
-        self.envelopes = source_envelopes.edited(&items)?;
+        let envelopes = self.envelopes.edited(&items)?;
+        self.replace_history(items, envelopes)
+    }
+    /// Reordering members changes their envelope order in the same edit. Check
+    /// attribution against the original history, never a detached intermediate.
+    pub fn with_items_and_envelopes(
+        self,
+        items: Vec<(ItemId, Item)>,
+        groups: Vec<MessageEnvelope>,
+    ) -> Result<Self, GenerationError> {
+        if items.len() > MAX_ITEMS {
+            return Err(GenerationError::Limit);
+        }
+        let envelopes = MessageEnvelopes::new(&items, groups)?;
+        self.replace_history(items, envelopes)
+    }
+    fn replace_history(
+        mut self,
+        items: Vec<(ItemId, Item)>,
+        envelopes: MessageEnvelopes,
+    ) -> Result<Self, GenerationError> {
+        let source_envelopes = std::mem::replace(&mut self.envelopes, envelopes);
         let source = std::mem::replace(&mut self.items, items);
         self.validate()?;
         crate::task::generation::identity::check_call_edits(&source, &self.items)?;

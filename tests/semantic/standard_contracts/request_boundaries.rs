@@ -453,6 +453,19 @@ fn independent_calls_do_not_acquire_the_previous_named_participant() {
         Default::default(),
     );
     let before = request.clone();
+    let history = &request.task.semantic;
+    let reassigned = MessageEnvelope::new(
+        GroupId::new(LocalScope::ROOT, 1),
+        MessageEnvelopeRole::Assistant,
+        vec![history.items()[0].0, history.items()[1].0],
+    )
+    .unwrap();
+    assert_eq!(
+        history
+            .clone()
+            .with_items_and_envelopes(history.items().to_vec(), vec![reassigned]),
+        Err(GenerationError::InvalidContextTransform)
+    );
     assert_eq!(
         adapter(GenerationApi::Chat)
             .encode_request(&request, "m", &TargetContract::full())
@@ -481,6 +494,100 @@ fn independent_calls_do_not_acquire_the_previous_named_participant() {
             .encode_request(&request, "m", &TargetContract::full())
             .is_err()
     );
+}
+
+#[test]
+fn chat_regroups_post_call_text_only_in_the_same_assistant_turn() {
+    let chat = GenerationCodec::new(GenerationApi::Chat, Dialect::Standard, None);
+    let responses = GenerationCodec::new(GenerationApi::Responses, Dialect::Standard, None);
+    let contract = TargetContract::full();
+    let body = json!({"model":"m","max_tokens":64,"messages":[
+        {"role":"user","content":"go"},
+        {"role":"assistant","content":[
+            {"type":"tool_use","id":"first","name":"lookup","input":{}},
+            {"type":"text","text":"after"}]},
+        {"role":"user","content":[{"type":"tool_result","tool_use_id":"first","content":"one"}]},
+        {"role":"assistant","content":[
+            {"type":"text","text":"A"},
+            {"type":"tool_use","id":"x","name":"lookup","input":{"n":2}},
+            {"type":"text","text":"B"},
+            {"type":"tool_use","id":"y","name":"lookup","input":{"n":3}}]},
+        {"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"x","content":"two"},
+            {"type":"tool_result","tool_use_id":"y","content":"three"}]}
+    ]});
+    let source = decode_client_request(body.to_string().as_bytes()).unwrap();
+    let before = source.clone();
+    let projected = chat
+        .encode_request_with_evidence(&source, "m", &contract)
+        .unwrap();
+    assert_eq!(
+        projected.value["messages"],
+        json!([
+            {"role":"user","content":"go"},
+            {"role":"assistant","content":"after","tool_calls":[
+                {"id":"first","type":"function","function":{"name":"lookup","arguments":"{}"}}]},
+            {"role":"tool","tool_call_id":"first","content":"one"},
+            {"role":"assistant","content":[{"type":"text","text":"A"},{"type":"text","text":"B"}],"tool_calls":[
+                {"id":"x","type":"function","function":{"name":"lookup","arguments":"{\"n\":2}"}},
+                {"id":"y","type":"function","function":{"name":"lookup","arguments":"{\"n\":3}"}}]},
+            {"role":"tool","tool_call_id":"x","content":"two"},
+            {"role":"tool","tool_call_id":"y","content":"three"}
+        ])
+    );
+    let rule = "chat.regroup-post-call-text.v1";
+    assert!(projected.evidence.contains_rule(rule));
+    let original = responses
+        .encode_request_with_evidence(&source, "m", &contract)
+        .unwrap();
+    assert!(!original.evidence.contains_rule(rule));
+    let input = &original.value["input"];
+    assert_eq!(input[1]["call_id"], "first");
+    assert_eq!(input[2]["content"][0]["text"], "after");
+    assert_eq!(input[4]["content"][0]["text"], "A");
+    assert_eq!(input[5]["call_id"], "x");
+    assert_eq!(input[6]["content"][0]["text"], "B");
+    assert_eq!(input[7]["call_id"], "y");
+    assert_eq!(source, before);
+
+    // Adjacency alone does not establish a shared assistant turn.
+    let mut ungrouped = source;
+    ungrouped.task.semantic = ungrouped
+        .task
+        .semantic
+        .with_message_envelopes(vec![])
+        .unwrap();
+    let separate = chat
+        .encode_request_with_evidence(&ungrouped, "m", &contract)
+        .unwrap();
+    assert!(!separate.evidence.contains_rule(rule));
+    assert_eq!(
+        separate.value["messages"][1]["tool_calls"][0]["id"],
+        "first"
+    );
+    assert_eq!(separate.value["messages"][2]["content"], "after");
+}
+
+#[test]
+fn chat_does_not_report_post_call_loss_for_text_before_calls() {
+    let body = json!({"model":"m","max_tokens":64,"messages":[
+        {"role":"user","content":"go"},
+        {"role":"assistant","content":[{"type":"text","text":"before"},
+            {"type":"tool_use","id":"x","name":"lookup","input":{}}]},
+        {"role":"user","content":[{"type":"tool_result","tool_use_id":"x","content":"done"}]}
+    ]});
+    let source = decode_client_request(body.to_string().as_bytes()).unwrap();
+    let chat = adapter(GenerationApi::Chat)
+        .encode_request_with_evidence(&source, "m", &TargetContract::full())
+        .unwrap();
+    assert!(
+        !chat
+            .evidence
+            .contains_rule("chat.regroup-post-call-text.v1")
+    );
+    assert_eq!(chat.value["messages"][1]["content"], "before");
+    assert_eq!(chat.value["messages"][1]["tool_calls"][0]["id"], "x");
+    assert_eq!(chat.value["messages"][2]["tool_call_id"], "x");
 }
 
 #[test]

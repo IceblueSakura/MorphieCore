@@ -1064,6 +1064,17 @@ fn project_semantic_with_table<'a>(
             }
         }
     }
+    if matches!(target, Target::OpenAi(GenerationApi::Chat, _))
+        && let Some(regrouped) =
+            crate::openai::lowering::message_groups::regroup_post_call_text(&semantic)
+                .map_err(CodecError::from)?
+    {
+        semantic = Cow::Owned(regrouped);
+        evidence.push(
+            super::disposition::Rule::REGROUP_CHAT_POST_CALL_TEXT
+                .effect(ConversionBoundary::RequestProject),
+        );
+    }
     if let Target::OpenAi(profile, _) = target
         && let Some(groups) = crate::openai::lowering::message_groups::project(
             semantic.items(),

@@ -122,6 +122,11 @@ impl Rule {
         Field::MessageEnvelopes,
         Change::Approximate,
     );
+    pub const REGROUP_CHAT_POST_CALL_TEXT: Self = Self::new(
+        "chat.regroup-post-call-text.v1",
+        Field::MessageEnvelopes,
+        Change::Approximate,
+    );
     pub const COARSEN_CHAT_COMPLETION_CAUSE: Self = Self::new(
         "chat.coarsen-completion-cause.v1",
         Field::Completion,

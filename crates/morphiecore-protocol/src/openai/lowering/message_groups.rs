@@ -7,6 +7,102 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+/// Chat history has parallel content and call fields, not an interleaved block
+/// list. Only a contiguous, explicit assistant turn authorizes moving text.
+pub(crate) fn regroup_post_call_text(
+    request: &GenerationRequest,
+) -> Result<Option<GenerationRequest>, GenerationError> {
+    let mut groups = std::borrow::Cow::Borrowed(request.message_envelopes());
+    let turns: BTreeMap<_, _> = groups
+        .iter()
+        .enumerate()
+        .filter(|(_, g)| g.role() == MessageEnvelopeRole::Assistant && g.members().len() > 1)
+        .map(|(index, g)| (g.members()[0], index))
+        .collect();
+    if turns.is_empty() {
+        return Ok(None);
+    }
+    let source = request.items();
+    let mut items = Vec::new();
+    let mut cursor = 0;
+    for (start, (id, _)) in source.iter().enumerate() {
+        let Some(&index) = turns.get(id) else {
+            continue;
+        };
+        let group = &groups[index];
+        let end = start + group.members().len();
+        let Some(turn) = source.get(start..end) else {
+            continue;
+        };
+        if !turn.iter().map(|(id, _)| id).eq(group.members()) {
+            continue;
+        }
+        let Some((owner, message)) = post_call_message(turn) else {
+            continue;
+        };
+        items.extend_from_slice(&source[cursor..start]);
+        let first = items.len();
+        items.push((owner, Item::Message(message)));
+        items.extend(
+            turn.iter()
+                .filter(|(_, item)| !matches!(item, Item::Message(_)))
+                .cloned(),
+        );
+        let members = items[first..].iter().map(|(id, _)| *id).collect();
+        groups.to_mut()[index] = MessageEnvelope::new(group.id(), group.role(), members)?;
+        cursor = end;
+    }
+    if cursor == 0 {
+        return Ok(None);
+    }
+    items.extend_from_slice(&source[cursor..]);
+    request
+        .clone()
+        .with_items_and_envelopes(items, groups.into_owned())
+        .map(Some)
+}
+
+fn post_call_message(turn: &[(ItemId, Item)]) -> Option<(ItemId, Message)> {
+    // Ordinary text followed by calls needs neither a copy nor a loss receipt.
+    if !turn.windows(2).any(|pair| {
+        matches!(pair[0].1, Item::ToolCall(_) | Item::CustomCall(_))
+            && matches!(pair[1].1, Item::Message(_))
+    }) {
+        return None;
+    }
+    let mut merged: Option<(ItemId, Message)> = None;
+    for (id, item) in turn {
+        if item.has_replay_attachment()
+            || item.cache_boundaries().next().is_some()
+            || item
+                .lifecycle()
+                .is_some_and(|s| s != ItemLifecycle::Completed)
+        {
+            return None;
+        }
+        match item {
+            Item::ToolCall(call) if call.context.is_direct() => {}
+            Item::CustomCall(call) if call.context.is_direct() => {}
+            Item::Message(m)
+                if m.participant.is_none()
+                    && m.phase.is_none()
+                    && !m.parts.is_empty()
+                    && m.parts.iter().all(
+                        |part| matches!(&part.content, ContentPart::Text(t) if t.is_plain()),
+                    ) =>
+            {
+                if let Some((_, message)) = &mut merged {
+                    message.parts.extend_from_slice(&m.parts);
+                } else {
+                    merged = Some((*id, m.clone()));
+                }
+            }
+            _ => return None,
+        }
+    }
+    merged
+}
+
 pub fn project(
     items: &[(ItemId, Item)],
     groups: &[MessageEnvelope],

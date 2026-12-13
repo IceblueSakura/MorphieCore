@@ -26,7 +26,7 @@ This page owns active scope, planned execution order, pending decisions, deferre
 
 - **Stateful API freeze:** Upstream and downstream stateful APIs (`store: true`, reference-based continuation, stored-resource operations) remain [experimental and disabled](../architecture/history-and-replay.md#stateful-history). Exclude their acceptance from model adaptation and issue repairs until explicitly enabled by the user.
 - **Delivered Stage 4 slices:** Independent Embeddings, Static Images Generate & Edit, Audio Speech and Transcription, selected Decision profiles, [text-to-video](../usage/api-reference.md#video-generation), and [vision files for image edit](../usage/api-reference.md#vision-files) are implemented.
-- **Pending Stage 4 & Stage 3 items:** Decision extensions, Files & Uploads, media extensions, conditional Stage-3 tool follow-ups, [unscheduled issues](unscheduled-issues.md#unscheduled-issues), R09 real-account failover, and opt-in Agent session files advance independently as scheduled.
+- **Current focus:** [Consolidate shipped workflows](#consolidation-queue). Expansion, opt-in Agent sessions and [real-account failover](unscheduled-issues.md#routing-qualification) remain separate decisions.
 
 ## Planned order
 
@@ -44,9 +44,9 @@ Resume at the first unblocked row, in order. Check the current code and [issue r
 
 | ID | Remaining work | Exit evidence or decision gate |
 |---|---|---|
-| C05 | [Post-call text replay](unscheduled-issues.md#protocol-boundaries) | Select the Chat-only loss rule before reordering. Check single and interleaved calls, adjacent results, intact IDs and unchanged source/Responses order. |
-| C07 | [Agent workflows](unscheduled-issues.md#content-and-client-qualification) | Select one current client and binding with a reachable gap; distinguish full tool continuation from reduced inventories and synthetic checks. |
-| S01–S03 | Route policy, image candidate order, standalone request construction | Use the [review triggers](#incremental-architecture-and-verification) below. Share demonstrated duplicate decisions, not task lifecycles. |
+| C07 | [Full-extension pi continuation](unscheduled-issues.md#content-and-client-qualification) | Target TokenPlan `qwen4-max` Responses. Verify the active binding and safe full inventory first; require actual tool execution and unchanged stateless continuation. If deployment or extension activation is needed, stop for authorization; synthetic and reduced inventories do not close this gate. |
+| S01 | Public route policy | Separate error family and capture eligibility from telemetry labels, preserving authentication order, fallback errors, resource exclusions and OpenAPI parity. |
+| S02–S03 | Image candidate order and standalone request construction | Use the [review triggers](#incremental-architecture-and-verification) below. Share demonstrated duplicate decisions, not task lifecycles. |
 | S04–S06 | Projection, execution state and CLI/catalog consistency | Trace one field or transition per change. Retain separate publication, EOF and acknowledgement; remove indirection only with caller evidence. |
 | V01–V05 | Tests and development cost | Group by observable failure, prune only redundant cases, preserve independent oracles and [gate boundaries](../development.md#verification-gates). Measure clean/edit build time and disk footprint before profile changes. |
 | D01–D06 | Documentation and context | Correct stale paths and claims, link to owners, triage unresolved evidence, prune duplicate guidance. Verify a fresh reader can locate a binding, a replay rule and the affected checks without session history. |
