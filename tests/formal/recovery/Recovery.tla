@@ -1,6 +1,8 @@
 ----------------------------- MODULE Recovery -----------------------------
 EXTENDS Naturals, Sequences
-\* generation/exchange.rs: produce_chain fixes the target before the first
+\* Sync commit: f81252d1dc9e9a831650413fa874e655253c3a16
+\* crates/morphiecore-gateway/src/generation/{exchange,intake}.rs
+\* produce_chain fixes the target before the first
 \* dispatch. Abstract one eligible failure, cleanup, veto/wait and retry.
 \* Time is before/at the recovery deadline. Ready is projected content or
 \* a validated eligible terminal, not headers, publication, EOF or ACK.

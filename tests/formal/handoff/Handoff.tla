@@ -1,5 +1,5 @@
 ------------------------------ MODULE Handoff ------------------------------
-\* Sync commit: 349960e1706a23b9982932b8735f12019509b689
+\* Sync commit: f81252d1dc9e9a831650413fa874e655253c3a16
 \* crates/morphiecore-gateway/src/body.rs
 \* One final success chunk, one Output::poll_next and one worker cancellation
 \* (deadline or shutdown in respond_producer). The oneshot receiver is live
