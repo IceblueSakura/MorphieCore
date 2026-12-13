@@ -9,6 +9,7 @@ use morphiecore::{
     transport::sse::SseDecoder,
 };
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 const DECISION_EVIDENCE: &str = "The package arrived with a broken screen.";
 const DECISION_INSTRUCTIONS: &str = "Was the item damaged on arrival?";
@@ -117,19 +118,55 @@ fn text_parts(parts: &[Value], kind: &str) -> Result<usize, Error> {
     }
     Ok(bytes)
 }
-fn completed_response(value: &Value) -> Result<usize, Error> {
+fn message_text(item: &Value) -> Result<Vec<&str>, Error> {
+    if item["role"] != "assistant" || item.get("status").is_some_and(|v| v != "completed") {
+        return Err(Error::Incomplete);
+    }
+    array(&item["content"])?
+        .iter()
+        .filter(|part| part["type"] == "output_text")
+        .map(|part| part["text"].as_str().ok_or(Error::Response))
+        .collect()
+}
+
+struct ClosedMessage {
+    index: Option<u64>,
+    text: Vec<String>,
+}
+
+fn completed_response(
+    value: &Value,
+    mut closed: BTreeMap<String, ClosedMessage>,
+) -> Result<usize, Error> {
     no_error(value)?;
     if value["status"] != "completed" {
         return Err(Error::Incomplete);
     }
+    let output = array(&value["output"])?;
+    // SIWC may omit the entire event-owned summary, never rewrite a closed message.
+    if output.is_empty() {
+        return Ok(closed
+            .values()
+            .flat_map(|message| &message.text)
+            .map(String::len)
+            .sum());
+    }
+    let check_closed = !closed.is_empty();
     let mut bytes = 0;
-    for item in array(&value["output"])? {
+    for (index, item) in output.iter().enumerate() {
         if item["type"] == "message" {
-            if item["role"] != "assistant" || item.get("status").is_some_and(|v| v != "completed") {
-                return Err(Error::Incomplete);
+            let text = message_text(item)?;
+            if check_closed {
+                let message = closed.remove(string(&item["id"])?).ok_or(Error::Response)?;
+                if message.index.is_some_and(|i| i != index as u64) || message.text != text {
+                    return Err(Error::Response);
+                }
             }
-            bytes += text_parts(array(&item["content"])?, "output_text")?;
+            bytes += text.iter().map(|s| s.len()).sum::<usize>();
         }
+    }
+    if !closed.is_empty() {
+        return Err(Error::Response);
     }
     Ok(bytes)
 }
@@ -179,7 +216,7 @@ impl Prepared {
                 }
                 message["content"].as_str().ok_or(Error::Incomplete)?.len()
             }
-            Expectation::Responses => completed_response(&decode(bytes)?)?,
+            Expectation::Responses => completed_response(&decode(bytes)?, BTreeMap::new())?,
             Expectation::Messages => {
                 let value = static_response(bytes)?;
                 if value["type"] != "message" || value["role"] != "assistant" {
@@ -220,7 +257,7 @@ impl Prepared {
 pub(super) fn responses_stream(bytes: &[u8]) -> Result<Value, Error> {
     let mut decoder = SseDecoder::new(1 << 20);
     let mut completed = None;
-    let mut closed_text = std::collections::BTreeMap::new();
+    let mut closed = BTreeMap::new();
     let mut done = false;
     let mut count = 0;
     // Bound the number of framed events retained at once, even for one large HTTP chunk.
@@ -233,7 +270,11 @@ pub(super) fn responses_stream(bytes: &[u8]) -> Result<Value, Error> {
             if event.data().is_empty() && event.event().is_none() {
                 continue;
             }
-            if event.data() == "[DONE]" && completed.is_some() && !done {
+            if event.data() == "[DONE]"
+                && completed.is_some()
+                && !done
+                && matches!(event.event(), None | Some("" | "message"))
+            {
                 done = true;
                 continue;
             }
@@ -266,24 +307,23 @@ pub(super) fn responses_stream(bytes: &[u8]) -> Result<Value, Error> {
                 "response.output_item.done" if value["item"]["type"] == "message" => {
                     let item = &value["item"];
                     let id = string(&item["id"])?;
-                    let bytes = completed_response(&json!({"status":"completed","output":[item]}))?;
-                    if closed_text.insert(id.to_owned(), bytes).is_some() {
+                    let index = value
+                        .get("output_index")
+                        .map(|i| i.as_u64().ok_or(Error::Response))
+                        .transpose()?;
+                    let text = message_text(item)?.into_iter().map(str::to_owned).collect();
+                    if closed
+                        .insert(id.to_owned(), ClosedMessage { index, text })
+                        .is_some()
+                    {
                         return Err(Error::Response);
                     }
                 }
                 "response.completed" => {
-                    let text = completed_response(&value["response"])?;
-                    // SIWC may summarize an event-owned output with an empty final array.
-                    completed = Some(
-                        if value["response"]["output"]
-                            .as_array()
-                            .is_some_and(Vec::is_empty)
-                        {
-                            closed_text.values().sum()
-                        } else {
-                            text
-                        },
-                    );
+                    completed = Some(completed_response(
+                        &value["response"],
+                        std::mem::take(&mut closed),
+                    )?);
                 }
                 _ if kind.starts_with("response.") => {}
                 _ => return Err(Error::Response),

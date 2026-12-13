@@ -344,12 +344,40 @@ fn probe_success_requires_text_and_an_honest_terminal() {
     for stream in [
         terminal.trim_end().to_owned(),
         format!("{terminal}{terminal}"),
+        format!("{terminal}event: error\ndata: [DONE]\n\n"),
+        format!("{terminal}data: [DONE]\n\ndata: [DONE]\n\n"),
         format!("{terminal}data: {{\"type\":\"error\"}}\n\n"),
         "data: [DONE]\n\n".into(),
         "data: {\"type\":\"response.failed\"}\n\n".into(),
         "event: wrong\ndata: {\"type\":\"response.completed\"}\n\n".into(),
     ] {
         assert!(wire::responses_stream(stream.as_bytes()).is_err());
+    }
+}
+
+#[test]
+fn siwc_summary_must_not_replace_closed_message_text_or_identity() {
+    let mut summary = response();
+    summary["output"][0]["id"] = json!("m");
+    let done =
+        json!({"type":"response.output_item.done","output_index":0,"item":summary["output"][0]});
+    let check = |output: Value| {
+        let terminal =
+            json!({"type":"response.completed","response":{"status":"completed","output":output}});
+        wire::responses_stream(format!("data: {done}\n\ndata: {terminal}\n\n").as_bytes())
+    };
+    let output = summary["output"].clone();
+    assert!(check(json!([{"type":"reasoning"},output[0]])).is_err());
+    for valid in [json!([]), output.clone()] {
+        assert_eq!(
+            check(valid).unwrap(),
+            json!({"completed":true,"text_bytes":2})
+        );
+    }
+    for (field, value) in [("/0/id", "other"), ("/0/content/0/text", "NO")] {
+        let mut changed = output.clone();
+        *changed.pointer_mut(field).unwrap() = json!(value);
+        assert!(check(changed).is_err(), "{field}");
     }
 }
 
