@@ -752,6 +752,56 @@ fn responses_non_strict_defaults_and_single_function_selection_have_native_oracl
     assert_eq!(source, before);
 }
 #[test]
+fn responses_forced_choice_requires_a_root_carrier_after_projection() {
+    use morphiecore::protocol::{
+        ConversionCause, conversion::generation::RepresentationError,
+        openai::lowering::lower_request,
+    };
+    let api = GenerationApi::Responses;
+    let target = endpoint("dashscope-flash", GenerationProtocol::OpenAiResponses);
+    let morphiecore::lowering::target::TargetContract::OpenAi(contract) = &target.representation
+    else {
+        unreachable!()
+    };
+    let tool = json!({"type":"function","name":"lookup","description":"lookup value","strict":false,"parameters":{"type":"object"}});
+    for choice in [
+        json!("required"),
+        json!({"type":"function","name":"lookup"}),
+        json!({"type":"allowed_tools","mode":"required","tools":[{"type":"function","name":"lookup"}]}),
+    ] {
+        let body = json!({"model":"public","reasoning":{"effort":"none"},"parallel_tool_calls":false,
+            "tool_choice":choice,"input":[{"type":"additional_tools","role":"developer","tools":[tool]},
+                {"role":"user","content":"go"}]});
+        let source = client(api)
+            .decode_client_request(body.to_string().as_bytes())
+            .unwrap();
+        let before = source.clone();
+        assert_eq!(source.task.semantic.available_tool_count(), Ok(1));
+        assert!(source.task.semantic.tools().is_empty());
+        let rejected = |err: ConversionFailure| {
+            assert!(matches!(
+                err.cause,
+                ConversionCause::Representation(RepresentationError::Admission(
+                    Feature::ToolChoice
+                ))
+            ))
+        };
+        rejected(
+            lower_request(
+                &source.task.semantic,
+                &source.task.fidelity,
+                api,
+                (**contract).clone(),
+            )
+            .err()
+            .expect("reject during projection"),
+        );
+        rejected(target.encode_request(&source).unwrap_err());
+        assert_eq!(source, before);
+    }
+}
+
+#[test]
 fn responses_forced_subset_filters_inventory_without_rewriting_history_or_schema() {
     use morphiecore::protocol::conversion::generation::RepresentationError;
     let selected = json!({"type":"function","name":"lookup","description":"lookup value",

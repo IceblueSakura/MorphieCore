@@ -759,6 +759,7 @@ impl<'a> Target<'a> {
             }
         }
         if contract.adaptation.rules.hooks.bailian_requests {
+            use crate::openai::dialect::bailian;
             let policy = contract.model_policy;
             let disabled =
                 settings.reasoning.activation.as_ref() == Some(&ReasoningActivation::Disabled);
@@ -810,16 +811,9 @@ impl<'a> Target<'a> {
                     && matches!(choice, Some(ToolChoice::Required))
                     || !disabled && matches!(choice, Some(ToolChoice::Specific(_))))
                 || api == GenerationApi::Responses
-                    && matches!(
-                        choice,
-                        Some(
-                            ToolChoice::Required
-                                | ToolChoice::Specific(_)
-                                | ToolChoice::Allowed { required: true, .. }
-                        )
-                    )
-                    && (source.available_tool_count() != Ok(1)
-                        || policy.forced_tools_unavailable(&settings.reasoning))
+                    && bailian::responses_forced_choice(source)
+                    && (!bailian::supports_forced_choice(source, policy)
+                        || source.available_tool_count() != Ok(1))
             {
                 table.set(
                     Feature::ToolChoice,
@@ -835,7 +829,7 @@ impl<'a> Target<'a> {
                             table.set(Feature::Tools, Disposition::Reject("the selected tool-call carrier cannot preserve this call context"));
                         }
                         Item::ToolResult(result)
-                            if !crate::openai::dialect::bailian::responses_tool_output(
+                            if !bailian::responses_tool_output(
                                 &result.output,
                                 policy.image_tool_results,
                             ) =>

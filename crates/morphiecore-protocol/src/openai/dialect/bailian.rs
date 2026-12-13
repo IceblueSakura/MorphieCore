@@ -295,6 +295,26 @@ pub(in crate::openai) fn check_context(
     }
     Ok(())
 }
+pub(crate) fn responses_forced_choice(request: &GenerationRequest) -> bool {
+    matches!(
+        request.tool_choice(),
+        Some(
+            ToolChoice::Required
+                | ToolChoice::Specific(_)
+                | ToolChoice::Allowed { required: true, .. }
+        )
+    )
+}
+
+// An inline declaration can be active without occupying the sole root slot
+// required by the selected wire carrier. Never move history in the writer.
+pub(crate) fn supports_forced_choice(
+    request: &GenerationRequest,
+    policy: crate::lowering::capabilities::ModelRequestPolicy,
+) -> bool {
+    request.tools().len() == 1 && !policy.forced_tools_unavailable(request.reasoning())
+}
+
 pub(in crate::openai) fn check_semantic(
     semantic: &GenerationRequest,
     profile: GenerationApi,
@@ -397,15 +417,7 @@ pub(in crate::openai) fn check_semantic(
                 return Err(CodecError::Unsupported(CarrierReason::Unavailable));
             }
         }
-        let required = matches!(
-            s.tool_choice,
-            Some(
-                ToolChoice::Required
-                    | ToolChoice::Specific(_)
-                    | ToolChoice::Allowed { required: true, .. }
-            )
-        );
-        if required && (tools.len() != 1 || policy.forced_tools_unavailable(r)) {
+        if responses_forced_choice(semantic) && !supports_forced_choice(semantic, policy) {
             return Err(CodecError::Unsupported(CarrierReason::Unavailable));
         }
         for (_, item) in semantic.items() {

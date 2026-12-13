@@ -45,7 +45,6 @@ Resume at the first unblocked row, in order. Check the current code and [issue r
 | ID | Remaining work | Exit evidence or decision gate |
 |---|---|---|
 | C07 (paused) | [Full-extension pi continuation](unscheduled-issues.md#content-and-client-qualification) | Resume when the user confirms the pi tool inventory is ready. Verify TokenPlan `qwen4-max` Responses with the full inventory, actual tool execution and unchanged stateless continuation. Reduced inventories do not qualify. |
-| S04-B | Bailian Responses tool selection | Check forced choices against the projected inventory. Preserve root and inline declaration scope, serial control and thinking restrictions. |
 | S04-C | Structured output | Make schema-name loss a single projection decision. Check routed and direct Messages requests and their evidence. |
 | S04-D | Discovery | Reuse plain-text assessments within one interface. Compare output and projection counts by candidate and delivery mode. |
 | S04-E–H | History ownership, request copies, replay and dialect checks | Start with Chat ownership and continuity. Measure before changing storage. Preserve protected history, identity, loss receipts and independent encoder validation. |
