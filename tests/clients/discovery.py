@@ -1,4 +1,4 @@
-"""Current Pi discovers native APIs, runs signed Messages tools and restores offline metadata."""
+"""Installed clients discover native APIs and run signed Messages tools on a real gateway."""
 from contextlib import closing
 import http.client
 import json
@@ -12,11 +12,13 @@ from recovery import State, assert_history, native_events, server, stage
 
 
 class Messages(State):
+    output_limit = 2048
+
     def upstream(self, headers, body):
         phase = stage(body)
         check(headers.get("x-api-key") == "synthetic-client-primary", "messages_credential")
         check(body["model"] == "claude-haiku-5-5" and body["stream"] is True
-              and body["max_tokens"] == 2048 and "thread" not in body, "stateless_messages")
+              and body["max_tokens"] == self.output_limit and "thread" not in body, "stateless_messages")
         check(body["thinking"]["type"] == "adaptive" and body["output_config"]["effort"] == "low",
               "native_messages_effort")
         assert_history(body, phase, True, self.path, profile=False)
@@ -34,10 +36,7 @@ def main():
 
 
 def run(case, root, gateway_binary, binary, extension, messages, origin):
-    agent = root / "pi-agent"
-    agent.mkdir(mode=0o700)
     env = environment(root)
-    env.update(MORPHIECORE_API_KEY=KEY, PI_CODING_AGENT_DIR=str(agent), PI_OFFLINE="1")
     with Child([binary, "--version"], env, root) as process:
         version = process.wait(timeout=5).decode().strip()
     check_client_version(case, version)
@@ -96,6 +95,22 @@ def run(case, root, gateway_binary, binary, extension, messages, origin):
             check(response.status == 200 and len(data) <= 1 << 20, "discovery_document")
             document = json.loads(data)
         directory = {row["id"]: row for row in document["data"]}
+        if case == "opencode-discovery":
+            from opencode_discovery import exercise, restore
+            native = next(item["generation"] for item in directory["claude-haiku-5-5"]["interfaces"]
+                          if item["protocol"] == "messages")
+            messages.output_limit = native["token_limits"]["max_output_tokens"] or 2048
+            exercise(binary, env, root, extension, port, messages.path, set(bindings))
+            check(not messages.errors and messages.attempts == [1, 2, 3], "opencode_messages_tool_replay")
+            shutdown_gateway(gateway)
+            gateway = None
+            restore(binary, env, root, set(bindings))
+            print(json.dumps({"case": case, "version": version, "models": len(directory), "offline": True,
+                              "messages_attempts": len(messages.attempts)}), flush=True)
+            return
+        agent = root / "pi-agent"
+        agent.mkdir(mode=0o700)
+        env.update(MORPHIECORE_API_KEY=KEY, PI_CODING_AGENT_DIR=str(agent), PI_OFFLINE="1")
         check(directory["mimo-v2.6-pro"]["upstream_protocols"] == ["chat_completions", "responses"],
               "mixed_binding_protocols")
         check(directory["gemini-4-hydrogen"]["upstream_protocols"] == ["interactions"],
@@ -190,7 +205,8 @@ def run(case, root, gateway_binary, binary, extension, messages, origin):
         failed = True
         raise
     finally:
-        shutdown_gateway(gateway, failed=failed)
+        if gateway is not None:
+            shutdown_gateway(gateway, failed=failed)
     # The real RPC client must restore the native store without contacting a gateway.
     with Pi(binary, env, root, "deepseek-v4.1-flash-1017", provider="morphiecore",
             extensions=[extension]) as client:

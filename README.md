@@ -9,6 +9,7 @@ MorphieCore is a local gateway that hides LLM Provider differences behind a sing
 | Area | Authoritative document | Purpose |
 |---|---|---|
 | Use the gateway | [Usage](docs/usage/index.md) | Credentials, configuration, startup, requests, history, and errors |
+| Connect OpenCode Desktop | [OpenCode plugin](clients/opencode/README.md) | Single-file installation, gateway sign-in and dynamic model discovery |
 | Accepted design | [Architecture](docs/architecture/index.md) | Shared principles, domain contracts, IR semantics, and settled decisions |
 | Planned work | [Roadmap](docs/roadmap/index.md) | Current scope, unified unscheduled issues, work packages, dependencies, and exit gates |
 | Proposed designs | [API expansion proposals](docs/proposals/index.md) | Operation proposals and future candidates |

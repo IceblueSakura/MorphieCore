@@ -71,7 +71,7 @@ async fn installed_case(script: &str, case: &str, variable: &str, arguments: &[&
         assert!(nginx.is_absolute() && nginx.is_file());
         command.arg(nginx);
     }
-    if script == "discovery" {
+    if case == "pi-discovery" {
         let extension = PathBuf::from(
             std::env::var_os("MORPHIECORE_PI_EXTENSION")
                 .expect("set the current MorphieCore pi extension entry"),
@@ -98,6 +98,18 @@ async fn installed_case(script: &str, case: &str, variable: &str, arguments: &[&
 #[ignore = "requires current installed pi and MorphieCore extension; real gateway discovery and native storage"]
 async fn pi_gateway_context_discovery() {
     installed_case("discovery", "pi-discovery", "MORPHIECORE_PI_BIN", &[]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires unwrapped OpenCode 2; Desktop plugin discovery and synthetic Messages tool loop"]
+async fn opencode_gateway_context_discovery() {
+    installed_case(
+        "discovery",
+        "opencode-discovery",
+        "MORPHIECORE_OPENCODE_BIN",
+        &["clients/opencode/morphiecore.js"],
+    )
+    .await;
 }
 
 #[tokio::test]

@@ -136,6 +136,8 @@ The `codex_*` installed-client gates (`MORPHIECORE_CODEX_BIN`) run `codex exec -
 
 The `pi_gateway_context_discovery` gate additionally takes the current MorphieCore extension entry in `MORPHIECORE_PI_EXTENSION`. It checks native Chat, Responses and Messages selection, session context accounting and offline RPC restoration. A discovered Messages model also runs a real Pi read tool and replays signed thinking and tool results through the gateway to a synthetic upstream. This does not qualify live Provider behavior or large-context inference.
 
+The `opencode_gateway_context_discovery` gate (`MORPHIECORE_OPENCODE_BIN`) installs the [Desktop server plugin](../clients/opencode/README.md) into an isolated global config. It exercises the connection form API, model publication, native Messages read tool loop and offline restart. This checks the OpenCode server, not Windows installation or the graphical shell.
+
 ### Real Provider checks
 
 Follow [authorization](../AGENTS.md#authorization), using the project loader exclusively.
