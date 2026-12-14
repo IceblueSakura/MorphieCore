@@ -71,14 +71,6 @@ async fn installed_case(script: &str, case: &str, variable: &str, arguments: &[&
         assert!(nginx.is_absolute() && nginx.is_file());
         command.arg(nginx);
     }
-    if case == "pi-discovery" {
-        let extension = PathBuf::from(
-            std::env::var_os("MORPHIECORE_PI_EXTENSION")
-                .expect("set the current MorphieCore pi extension entry"),
-        );
-        assert!(extension.is_absolute() && extension.is_file());
-        command.arg(extension);
-    }
     let output = child_process::run(&mut command, b"", Duration::from_secs(120), 16 << 10)
         .await
         .expect("bounded installed-client process");
@@ -95,9 +87,15 @@ async fn installed_case(script: &str, case: &str, variable: &str, arguments: &[&
 }
 
 #[tokio::test]
-#[ignore = "requires current installed pi and MorphieCore extension; real gateway discovery and native storage"]
+#[ignore = "requires unwrapped Pi; gateway discovery and native model storage"]
 async fn pi_gateway_context_discovery() {
-    installed_case("discovery", "pi-discovery", "MORPHIECORE_PI_BIN", &[]).await;
+    installed_case(
+        "discovery",
+        "pi-discovery",
+        "MORPHIECORE_PI_BIN",
+        &["clients/pi/index.ts"],
+    )
+    .await;
 }
 
 #[tokio::test]

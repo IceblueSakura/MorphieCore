@@ -1,0 +1,14 @@
+{
+  "name": "morphiecore-pi",
+  "version": "1.0.0",
+  "description": "Discover MorphieCore models and use Pi's native streaming transports",
+  "license": "MIT",
+  "type": "module",
+  "keywords": ["pi-package"],
+  "files": ["index.ts", "catalog.ts", "provider.ts", "policy.ts"],
+  "pi": { "extensions": ["./index.ts"] },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*"
+  }
+}

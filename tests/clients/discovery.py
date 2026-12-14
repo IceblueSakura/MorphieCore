@@ -187,9 +187,9 @@ def run(case, root, gateway_binary, binary, extension, messages, origin):
         for model in expected:
             expected[model]["api"] = apis[selected[model]]
         private_json(root / "expected.json", expected)
-        private_json(root / "policy.json", {"morphiecore": policy})
-        env["PI_EXTENSIONS_CONFIG"] = str(root / "policy.json")
-        private_json(agent / "models.json", {"providers": {"morphiecore": {"apiKey": "$MORPHIECORE_API_KEY"}}})
+        extension = str(Path(extension).resolve(strict=True))
+        private_json(root / "policy.json", policy)
+        env["MORPHIECORE_PI_CONFIG"] = str(root / "policy.json")
         private_json(agent / "settings.json", {"cacheWarming": "off", "retry": {"enabled": False},
                                                 "compaction": {"enabled": False}})
         package = Path(binary).resolve().parents[1] / "lib/pi/node_modules/@earendil-works/pi-coding-agent"
